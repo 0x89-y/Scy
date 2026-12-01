@@ -3,9 +3,23 @@ $firmwareInfoPanel        = Find "FirmwareInfoPanel"
 $firmwareSecurityPanel    = Find "FirmwareSecurityPanel"
 $firmwareFeaturesPanel    = Find "FirmwareFeaturesPanel"
 $firmwareMotherboardPanel = Find "FirmwareMotherboardPanel"
+$firmwareStatusText       = Find "FirmwareStatusText"
+$firmwareStats            = Find "FirmwareStats"
+$btnFirmwareRefresh       = Find "BtnFirmwareRefresh"
+
+# One sentence in every detail card: not loaded yet, loading, or failed.
+function Set-FirmwarePanelsMessage {
+    param([string]$Text, [string]$BrushKey = "MutedText")
+    foreach ($p in @($firmwareInfoPanel, $firmwareSecurityPanel, $firmwareFeaturesPanel, $firmwareMotherboardPanel)) {
+        Set-SysPanelMessage $p $Text $BrushKey
+    }
+}
+Set-FirmwarePanelsMessage "Nothing loaded yet."
 
 function Populate-FirmwareInfo {
     Set-BusyStatus "Gathering firmware info..."
+    Set-SysText $firmwareStatusText "Reading firmware info..."
+    $btnFirmwareRefresh.IsEnabled = $false
 
     Start-ScyJob `
         -Work {
@@ -126,89 +140,70 @@ function Populate-FirmwareInfo {
         } `
         -OnComplete {
             param($d, $err, $ctx)
+            $btnFirmwareRefresh.IsEnabled = $true
+            $btnFirmwareRefresh.Content   = "Refresh"
             if ($err) {
+                Write-ScyLog "Firmware info failed: $err" "ERROR"
+                Set-SysText $firmwareStatusText "Couldn't read firmware info: $($err.Exception.Message)" "DangerBrush"
+                Set-FirmwarePanelsMessage "Nothing to show."
+                $firmwareStats.Visibility = "Collapsed"
                 Set-ReadyStatus
                 return
             }
 
-            function _MakeRow {
-                param([string]$Label, [string]$Value, [string]$BrushKey = "FgBrush", [bool]$Alt = $false)
-                $border = New-Object System.Windows.Controls.Border
-                $border.Background   = [System.Windows.Media.Brushes]::Transparent
-                $border.BorderBrush  = $window.Resources["BorderBrush"]
-                $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-                $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-                $border.Padding      = [System.Windows.Thickness]::new(4, 8, 4, 8)
-                $border.Margin       = [System.Windows.Thickness]::new(0)
-
-                $grid = New-Object System.Windows.Controls.Grid
-                $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
-                $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                $grid.ColumnDefinitions.Add($c0); $grid.ColumnDefinitions.Add($c1)
-
-                $lbl = New-Object System.Windows.Controls.TextBlock
-                $lbl.Text = $Label; $lbl.FontSize = 12; $lbl.MinWidth = 160
-                $lbl.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                [System.Windows.Controls.Grid]::SetColumn($lbl, 0)
-
-                $val = New-Object System.Windows.Controls.TextBlock
-                $val.Text = $Value; $val.FontSize = 12
-                $val.HorizontalAlignment = "Right"; $val.TextAlignment = "Right"; $val.TextWrapping = "Wrap"
-                $val.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $BrushKey)
-                [System.Windows.Controls.Grid]::SetColumn($val, 1)
-
-                $grid.Children.Add($lbl) | Out-Null; $grid.Children.Add($val) | Out-Null
-                $border.Child = $grid
-                return $border
-            }
-
-            $firmwareInfoPanel.Children.Clear()
-            $alt = $false
-            $firmwareInfoPanel.Children.Add((_MakeRow "Firmware Type"  $d.FwTypeStr "AccentBrush" $alt)) | Out-Null; $alt = -not $alt
-            $firmwareInfoPanel.Children.Add((_MakeRow "BIOS Version"   $d.BiosVer   "FgBrush"     $alt)) | Out-Null; $alt = -not $alt
-            $firmwareInfoPanel.Children.Add((_MakeRow "BIOS Name"      $d.BiosName  "FgBrush"     $alt)) | Out-Null; $alt = -not $alt
-            $firmwareInfoPanel.Children.Add((_MakeRow "Manufacturer"   $d.BiosMfr   "FgBrush"     $alt)) | Out-Null; $alt = -not $alt
-            $firmwareInfoPanel.Children.Add((_MakeRow "Release Date"   $d.BiosDate  "FgBrush"     $alt)) | Out-Null; $alt = -not $alt
-            $firmwareInfoPanel.Children.Add((_MakeRow "SMBIOS Version" $d.SmbiosVer "FgBrush"     $alt)) | Out-Null; $alt = -not $alt
-            $firmwareInfoPanel.Children.Add((_MakeRow "Serial Number"  $d.SerialNum "MutedText"   $alt)) | Out-Null
-
-            $firmwareSecurityPanel.Children.Clear()
-            $alt = $false
-            $sbBrush = if ($d.SecureBoot -eq "Enabled") { "SuccessBrush" } else { "WarningBrush" }
-            $firmwareSecurityPanel.Children.Add((_MakeRow "Secure Boot" $d.SecureBoot $sbBrush $alt)) | Out-Null; $alt = -not $alt
-
-            $tpmBrush = switch ($d.TpmVersion) { "Not Detected" { "DangerBrush" } "Requires administrator" { "MutedText" } default { "SuccessBrush" } }
-            $firmwareSecurityPanel.Children.Add((_MakeRow "TPM" $d.TpmVersion $tpmBrush $alt)) | Out-Null; $alt = -not $alt
-
+            $sbBrush       = if ($d.SecureBoot -eq "Enabled") { "SuccessBrush" } else { "WarningBrush" }
+            $tpmBrush      = switch ($d.TpmVersion) { "Not Detected" { "DangerBrush" } "Requires administrator" { "MutedText" } default { "SuccessBrush" } }
             $tpmReadyBrush = switch ($d.TpmReady) { "Ready" { "SuccessBrush" } "Requires administrator" { "MutedText" } default { "WarningBrush" } }
-            $firmwareSecurityPanel.Children.Add((_MakeRow "TPM Status" $d.TpmReady $tpmReadyBrush $alt)) | Out-Null; $alt = -not $alt
-            $firmwareSecurityPanel.Children.Add((_MakeRow "TPM Manufacturer" $d.TpmMfr "FgBrush" $alt)) | Out-Null; $alt = -not $alt
+            $vbsBrush      = if ($d.Vbs -eq "Running") { "SuccessBrush" } else { "MutedText" }
+            $virtBrush     = if ($d.VirtFirmware -eq "Enabled") { "SuccessBrush" } else { "WarningBrush" }
+            $hvBrush       = if ($d.HyperV -eq "Enabled") { "SuccessBrush" } elseif ($d.HyperV -eq "Disabled") { "WarningBrush" } else { "MutedText" }
+            $wslBrush      = if ($d.WslStatus -eq "Enabled") { "SuccessBrush" } else { "MutedText" }
 
-            $vbsBrush = if ($d.Vbs -eq "Running") { "SuccessBrush" } else { "MutedText" }
-            $firmwareSecurityPanel.Children.Add((_MakeRow "VBS (Device Guard)" $d.Vbs $vbsBrush $alt)) | Out-Null
+            # ── Stat strip ──
+            $firmwareStats.Visibility = "Visible"
+            Set-SysText (Find "FwStatType")       $d.FwTypeStr    "FgBrush"
+            Set-SysText (Find "FwStatSecureBoot") $d.SecureBoot   $sbBrush
+            Set-SysText (Find "FwStatTpm")        $d.TpmVersion   $tpmBrush
+            Set-SysText (Find "FwStatVirt")       $d.VirtFirmware $virtBrush
+            foreach ($n in @("FwStatType", "FwStatSecureBoot", "FwStatTpm", "FwStatVirt")) { (Find $n).ToolTip = (Find $n).Text }
+            Set-SysText $firmwareStatusText ("Read at " + (Get-Date).ToString("HH:mm") + ".")
 
-            $firmwareFeaturesPanel.Children.Clear()
-            $alt = $false
-            $virtBrush = if ($d.VirtFirmware -eq "Enabled") { "SuccessBrush" } else { "WarningBrush" }
-            $firmwareFeaturesPanel.Children.Add((_MakeRow "CPU Virtualization" $d.VirtFirmware $virtBrush $alt)) | Out-Null; $alt = -not $alt
+            # ── Detail cards ──
+            $p = $firmwareInfoPanel; $p.Children.Clear()
+            $p.Children.Add((New-SysRow "Firmware type"  $d.FwTypeStr)) | Out-Null
+            $p.Children.Add((New-SysRow "BIOS version"   $d.BiosVer   -Mono)) | Out-Null
+            $p.Children.Add((New-SysRow "BIOS name"      $d.BiosName)) | Out-Null
+            $p.Children.Add((New-SysRow "Manufacturer"   $d.BiosMfr)) | Out-Null
+            $p.Children.Add((New-SysRow "Release date"   $d.BiosDate  -Mono)) | Out-Null
+            $p.Children.Add((New-SysRow "SMBIOS version" $d.SmbiosVer -Mono)) | Out-Null
+            $p.Children.Add((New-SysRow "Serial number"  $d.SerialNum "MutedText" -Mono)) | Out-Null
+            Close-SysRows $p
 
-            $hvBrush = if ($d.HyperV -eq "Enabled") { "SuccessBrush" } elseif ($d.HyperV -eq "Disabled") { "WarningBrush" } else { "MutedText" }
-            $firmwareFeaturesPanel.Children.Add((_MakeRow "Hyper-V" $d.HyperV $hvBrush $alt)) | Out-Null; $alt = -not $alt
+            $p = $firmwareSecurityPanel; $p.Children.Clear()
+            $p.Children.Add((New-SysRow "Secure Boot"        $d.SecureBoot $sbBrush)) | Out-Null
+            $p.Children.Add((New-SysRow "TPM"                $d.TpmVersion $tpmBrush)) | Out-Null
+            $p.Children.Add((New-SysRow "TPM status"         $d.TpmReady   $tpmReadyBrush)) | Out-Null
+            $p.Children.Add((New-SysRow "TPM manufacturer"   $d.TpmMfr)) | Out-Null
+            $p.Children.Add((New-SysRow "VBS (Device Guard)" $d.Vbs        $vbsBrush)) | Out-Null
+            Close-SysRows $p
 
-            $wslBrush = if ($d.WslStatus -eq "Enabled") { "SuccessBrush" } else { "MutedText" }
-            $firmwareFeaturesPanel.Children.Add((_MakeRow "WSL" $d.WslStatus $wslBrush $alt)) | Out-Null
+            $p = $firmwareFeaturesPanel; $p.Children.Clear()
+            $p.Children.Add((New-SysRow "CPU virtualization" $d.VirtFirmware $virtBrush)) | Out-Null
+            $p.Children.Add((New-SysRow "Hyper-V"            $d.HyperV       $hvBrush)) | Out-Null
+            $p.Children.Add((New-SysRow "WSL"                $d.WslStatus    $wslBrush)) | Out-Null
+            Close-SysRows $p
 
-            $firmwareMotherboardPanel.Children.Clear()
-            $alt = $false
-            $firmwareMotherboardPanel.Children.Add((_MakeRow "System Manufacturer" $d.SysMfr    "FgBrush"   $alt)) | Out-Null; $alt = -not $alt
-            $firmwareMotherboardPanel.Children.Add((_MakeRow "System Model"        $d.SysModel  "FgBrush"   $alt)) | Out-Null; $alt = -not $alt
-            $firmwareMotherboardPanel.Children.Add((_MakeRow "Board Manufacturer"  $d.MbMfr     "FgBrush"   $alt)) | Out-Null; $alt = -not $alt
-            $firmwareMotherboardPanel.Children.Add((_MakeRow "Board Name"          $d.MbProduct "FgBrush"   $alt)) | Out-Null; $alt = -not $alt
-            $firmwareMotherboardPanel.Children.Add((_MakeRow "Board Version"       $d.MbVersion "FgBrush"   $alt)) | Out-Null; $alt = -not $alt
-            $firmwareMotherboardPanel.Children.Add((_MakeRow "Board Serial"        $d.MbSerial  "MutedText" $alt)) | Out-Null
+            $p = $firmwareMotherboardPanel; $p.Children.Clear()
+            $p.Children.Add((New-SysRow "System manufacturer" $d.SysMfr)) | Out-Null
+            $p.Children.Add((New-SysRow "System model"        $d.SysModel)) | Out-Null
+            $p.Children.Add((New-SysRow "Board manufacturer"  $d.MbMfr)) | Out-Null
+            $p.Children.Add((New-SysRow "Board name"          $d.MbProduct)) | Out-Null
+            $p.Children.Add((New-SysRow "Board version"       $d.MbVersion -Mono)) | Out-Null
+            $p.Children.Add((New-SysRow "Board serial"        $d.MbSerial "MutedText" -Mono)) | Out-Null
+            Close-SysRows $p
 
             Set-ReadyStatus
         } | Out-Null
 }
 
-(Find "BtnFirmwareRefresh").Add_Click({ Populate-FirmwareInfo })
+$btnFirmwareRefresh.Add_Click({ Populate-FirmwareInfo })

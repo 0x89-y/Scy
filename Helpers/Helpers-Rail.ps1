@@ -93,6 +93,18 @@ function New-RailEntry {
     return $border
 }
 
+# Small uppercase group label above a run of rail entries (two-group rails,
+# e.g. Network: DIAGNOSE / CONFIGURE). $First trims the top gap.
+function New-RailGroupHeader {
+    param([string]$Text, [switch]$First)
+    $hdr = New-Object System.Windows.Controls.TextBlock
+    $hdr.Text     = $Text.ToUpperInvariant()
+    $hdr.FontSize = 11
+    $hdr.Margin   = [System.Windows.Thickness]::new(13, $(if ($First) { 6 } else { 16 }), 12, 4)
+    $hdr.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+    return $hdr
+}
+
 # Fill $Panel with one entry per label. Clicking entry i invokes & $OnSelect $i.
 # $Counts is optional and parallel to $Labels (-1 / omitted = no count shown).
 function Build-Rail {

@@ -3,82 +3,98 @@ $outputUpdates     = Find "OutputUpdates"
 $updateStatusDot   = Find "UpdateStatusDot"
 $updateStatusTitle = Find "UpdateStatusTitle"
 $updateStatusSub   = Find "UpdateStatusSub"
-$updateStatusBadge = Find "UpdateStatusBadge"
-$updateBadgeHint   = Find "UpdateBadgeHint"
-$updatePkgList     = Find "UpdatePkgListBorder"
 $updatePkgPanel    = Find "UpdatePkgStackPanel"
 $updatePkgCount    = Find "UpdatePkgCountLabel"
+$updateTableHeader = Find "UpdateTableHeader"
+$updateEmptyText   = Find "UpdateEmptyText"
 $updateProgressBorder = Find "UpdateProgressBorder"
 $updateProgressBar    = Find "UpdateProgressBar"
 $updateProgressLabel  = Find "UpdateProgressLabel"
 
+# Table rows: checkbox | name | id | installed | available | status pill.
+# The header in Scy.xaml (UpdateTableHeader) uses the same widths.
+$script:updateColumns   = @(25, "2*", "2*", "1*", "1*", 96)
+$script:updateRowStatus = @{}   # package Id -> the row's status cell (holds the pill)
+$script:updateFailText  = @{}   # package Id -> winget's failure text (pill tooltip)
+
+# Rows present: show the column header. None: show $Empty in the card instead
+# (muted, or DangerBrush for the error state).
+function Set-UpdateListState {
+    param([string]$Empty = "", [string]$Brush = "MutedText")
+    $has = $updatePkgPanel.Children.Count -gt 0
+    $updateTableHeader.Visibility = if ($has) { "Visible" } else { "Collapsed" }
+    $updateEmptyText.Visibility   = if ($has) { "Collapsed" } else { "Visible" }
+    if ($Empty) { $updateEmptyText.Text = $Empty }
+    $updateEmptyText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+}
+
+function New-UpdateRow {
+    param($Pkg)
+    $cb = New-Object System.Windows.Controls.CheckBox
+    $cb.Style       = $window.Resources["CleanCheckBox"]
+    $cb.HorizontalAlignment = "Left"
+    $cb.IsChecked   = $true
+    $cb.Tag         = [string]$Pkg.Id
+    $cb.DataContext = $Pkg   # what's left after an update run is rebuilt from this
+    $status = New-Object System.Windows.Controls.Border
+    $row = New-AppsTableRow -Widths $script:updateColumns -Cells @(
+        $cb, (New-AppsText $Pkg.Name), (New-AppsText $Pkg.Id "MutedText" -Mono),
+        (New-AppsText $Pkg.Version "SubTextBrush" -Mono), (New-AppsText $Pkg.Available -Mono), $status)
+    $row.Tag = $cb
+    $script:updateRowStatus[[string]$Pkg.Id] = $status
+    return $row
+}
+
+# Put a status pill on a package's row (no-op when the package has no row)
+function Set-UpdateRowStatus {
+    param([string]$Id, [string]$Text, [string]$Brush, [string]$Tip = "")
+    $cell = $script:updateRowStatus[$Id]
+    if (-not $cell) { return }
+    $cell.Child   = New-AppsPill $Text $Brush
+    $cell.ToolTip = if ($Tip) { $Tip } else { $null }
+}
 
 function Set-UpdateBadge {
     param([string]$State, [int]$Count = 0, [string]$Message = "")
-    # In the error state a click on the badge retries the check
-    $script:updateCheckFailed = ($State -eq "error")
+    $dot = switch ($State) { "checking" { "WarningBrush" } "available" { "WarningBrush" } "error" { "DangerBrush" } default { "SuccessBrush" } }
+    $updateStatusDot.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, $dot)
     switch ($State) {
         "checking" {
-            $updateStatusDot.Foreground  = $window.Resources["WarningBrush"]
-            $updateStatusTitle.Text      = "Checking..."
-            $updateStatusSub.Text        = "Scanning installed apps for available updates"
-            $updateBadgeHint.Visibility  = "Collapsed"
-            $updateStatusBadge.Cursor    = $null
+            $updateStatusTitle.Text = "Checking..."
+            $updateStatusSub.Text   = "Looking for newer versions of your apps"
+            $updatePkgCount.Text    = ""
+            Set-UpdateListState "Checking for updates..."
         }
         "available" {
-            $label = if ($Count -eq 1) { "1 update available" } else { "$Count updates available" }
-            $updateStatusDot.Foreground  = $window.Resources["WarningBrush"]
-            $updateStatusTitle.Text      = $label
-            $updateStatusSub.Text        = "Click to view and select which updates to install"
-            $updateBadgeHint.Visibility  = "Visible"
-            $updateStatusBadge.Cursor    = [System.Windows.Input.Cursors]::Hand
+            $updateStatusTitle.Text = if ($Count -eq 1) { "1 update available" } else { "$Count updates available" }
+            $updateStatusSub.Text   = "Check the ones you want and press Install selected, or use Update all"
         }
         "uptodate" {
-            $updateStatusDot.Foreground  = $window.Resources["SuccessBrush"]
-            $updateStatusTitle.Text      = "Up to date"
-            $updateStatusSub.Text        = "All apps are up to date"
-            $updateBadgeHint.Visibility  = "Collapsed"
-            $updateStatusBadge.Cursor    = $null
-            $updatePkgList.Visibility    = "Collapsed"
+            $updateStatusTitle.Text = "Up to date"
+            $updateStatusSub.Text   = "All apps are up to date"
+            $updatePkgCount.Text    = ""
+            Set-UpdateListState "Nothing to update. All apps are up to date."
         }
         "updated" {
-            $updateStatusDot.Foreground  = $window.Resources["SuccessBrush"]
-            $updateStatusTitle.Text      = "Updated"
-            $updateStatusSub.Text        = "Run 'Check for Updates' to verify all apps are current"
-            $updateBadgeHint.Visibility  = "Collapsed"
-            $updateStatusBadge.Cursor    = $null
-            $updatePkgList.Visibility    = "Collapsed"
+            $updateStatusTitle.Text = "Updated"
+            $updateStatusSub.Text   = "Press Check for updates to confirm everything is current"
+            $updatePkgCount.Text    = ""
+            Set-UpdateListState "Nothing left to update."
         }
         "error" {
-            $updateStatusDot.Foreground  = $window.Resources["DangerBrush"]
-            $updateStatusTitle.Text      = "Couldn't check for updates"
-            $updateStatusSub.Text        = $Message
-            $updateBadgeHint.Text        = "Click to retry"
-            $updateBadgeHint.Visibility  = "Visible"
-            $updateStatusBadge.Cursor    = [System.Windows.Input.Cursors]::Hand
-            $updatePkgList.Visibility    = "Collapsed"
+            $updateStatusTitle.Text = "Couldn't check for updates"
+            $updateStatusSub.Text   = "Press Check for updates to try again"
+            $updatePkgCount.Text    = ""
+            $updatePkgPanel.Children.Clear()
+            $script:updateRowStatus = @{}
+            Set-UpdateListState $Message "DangerBrush"
         }
     }
 }
 
-# Toggle the package list when badge is clicked (only when updates are available)
-$updateStatusBadge.Add_MouseLeftButtonDown({
-    if ($script:updateCheckFailed) {
-        (Find "BtnCheckUpdates").RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
-        return
-    }
-    if ($updatePkgList.Children.Count -gt 0 -or $updatePkgPanel.Children.Count -gt 0) {
-        $updatePkgList.Visibility = if ($updatePkgList.Visibility -eq "Visible") { "Collapsed" } else { "Visible" }
-        $updateBadgeHint.Text = if ($updatePkgList.Visibility -eq "Visible") { "▲  hide list" } else { "▼  view updates" }
-    }
-})
-
 # Glyphs built from code points so this block stays ASCII-only.
 $script:_uCheck   = [string][char]0x2714
 $script:_uCross   = [string][char]0x2716
-$script:_uDot     = [string][char]0x2022
-$script:_uArrow   = [string][char]0x2192
-$script:_uUpArrow = [string][char]0x25B2
 $script:_uRun     = [string][char]0x25B6
 $script:_uRule    = ([string][char]0x2500) * 60
 $script:_uSepPat  = '^[-' + [char]0x2500 + ']{5,}'
@@ -104,45 +120,26 @@ function Set-UpdatesStatus([string]$Text) {
 function Show-UpdateResults {
     param([object[]]$Packages, [int]$Summary)
     $updatePkgPanel.Children.Clear()
+    $script:updateRowStatus = @{}
 
+    # Plain loops: this runs inside job callbacks, where pipelines are slow
+    $names = [System.Collections.Generic.List[string]]::new()
     foreach ($pkg in $Packages) {
-        $cb = New-Object System.Windows.Controls.CheckBox
-        $cb.IsChecked = $true
-        $cb.Tag       = $pkg.Id
-        $cb.DataContext = $pkg   # what's left after an update run is rebuilt from this
-        $cb.Margin    = New-Object System.Windows.Thickness(0, 0, 0, 2)
-        $cb.Padding   = New-Object System.Windows.Thickness(6, 5, 0, 5)
-
-        $inner = New-Object System.Windows.Controls.StackPanel
-
-        $nameBlock = New-Object System.Windows.Controls.TextBlock
-        $nameBlock.Text       = $pkg.Name
-        $nameBlock.FontSize   = 12
-        $nameBlock.Foreground = $window.Resources["FgBrush"]
-
-        $verBlock = New-Object System.Windows.Controls.TextBlock
-        $verBlock.Text       = "$($pkg.Id)  $($script:_uDot)  $($pkg.Version) $($script:_uArrow) $($pkg.Available)"
-        $verBlock.FontSize   = 11
-        $verBlock.Foreground = $window.Resources["MutedText"]
-
-        $inner.Children.Add($nameBlock) | Out-Null
-        $inner.Children.Add($verBlock)  | Out-Null
-        $cb.Content = $inner
-        $updatePkgPanel.Children.Add($cb) | Out-Null
+        $updatePkgPanel.Children.Add((New-UpdateRow $pkg)) | Out-Null
+        $names.Add([string]$pkg.Name)
     }
 
     # winget's summary line can report updates the table parser couldn't read
     $count = if ($Packages.Count -gt 0) { $Packages.Count } else { $Summary }
     if (Get-Command Set-ScyHomeFact -ErrorAction SilentlyContinue) {
-        Set-ScyHomeFact -Key "updates" -Value @{ Count = [int]$count; Names = [string[]]@($Packages | ForEach-Object { [string]$_.Name }) }
+        Set-ScyHomeFact -Key "updates" -Value @{ Count = [int]$count; Names = [string[]]$names.ToArray() }
     }
     if ($count -eq 0) { Set-UpdateBadge "uptodate"; return }
 
     Set-UpdateBadge "available" $count
     $plural = if ($count -ne 1) { "s" } else { "" }
-    $updatePkgCount.Text = if ($Packages.Count -gt 0) { "$count update$plural" } else { "$count update$plural - enable Show Output for details" }
-    $updatePkgList.Visibility = "Visible"
-    $updateBadgeHint.Text     = "$($script:_uUpArrow)  hide list"
+    $updatePkgCount.Text = "$count update$plural"
+    Set-UpdateListState "winget lists $count update$plural that Scy couldn't read. Press Show output for details."
 }
 
 # Shared OnLine handler for the install/upgrade jobs. Messages are hashtables:
@@ -166,15 +163,19 @@ $script:onUpdatesJobLine = {
             # "Update all" only learns the total once its listing is done
             $updateProgressBar.IsIndeterminate = $false
             $updateProgressBar.Maximum         = $m.Total
+            Set-UpdateRowStatus ([string]$m.Id) "Installing" "WarningBrush"
         }
         'done' {
             $w = Get-WingetResult $m.Code
             if ($w.Ok) {
                 if ($ctx -and $null -ne $ctx.Updated) { $ctx.Updated.Add([string]$m.Id) }
                 Add-UpdatesOutput ("$($script:_uCheck) $($m.Id): $($w.Text)")
+                Set-UpdateRowStatus ([string]$m.Id) "Updated" "SuccessBrush" $w.Text
             } else {
                 if ($ctx -and $null -ne $ctx.Failed) { $ctx.Failed.Add([string]$m.Id) }
                 Add-UpdatesOutput ("$($script:_uCross) $($m.Id) failed: $($w.Text)")
+                $script:updateFailText[[string]$m.Id] = [string]$w.Text
+                Set-UpdateRowStatus ([string]$m.Id) "Failed" "DangerBrush" $w.Text
             }
             $updateProgressBar.Value = $m.Index
         }
@@ -294,9 +295,9 @@ function Get-UpdateCheckOutcome {
     if ($script:updatesBusy) { return }
     $script:updatesBusy = $true
     Set-UpdatesStatus "Checking for updates..."
-    Set-UpdateBadge "checking"
     $updatePkgPanel.Children.Clear()
-    $updatePkgList.Visibility = "Collapsed"
+    $script:updateRowStatus = @{}
+    Set-UpdateBadge "checking"
     Start-UpdatesOutput "Running: winget upgrade"
 
     Start-ScyJob `
@@ -338,21 +339,22 @@ function Get-UpdateCheckOutcome {
         } | Out-Null
 })
 
+# Each row's Tag is its CheckBox (see New-UpdateRow)
 (Find "BtnSelectAllUpdates").Add_Click({
-    foreach ($cb in $updatePkgPanel.Children) {
-        if ($cb -is [System.Windows.Controls.CheckBox]) { $cb.IsChecked = $true }
+    foreach ($row in $updatePkgPanel.Children) {
+        if ($row.Tag -is [System.Windows.Controls.CheckBox]) { $row.Tag.IsChecked = $true }
     }
 })
 
 (Find "BtnDeselectAllUpdates").Add_Click({
-    foreach ($cb in $updatePkgPanel.Children) {
-        if ($cb -is [System.Windows.Controls.CheckBox]) { $cb.IsChecked = $false }
+    foreach ($row in $updatePkgPanel.Children) {
+        if ($row.Tag -is [System.Windows.Controls.CheckBox]) { $row.Tag.IsChecked = $false }
     }
 })
 
 (Find "BtnInstallUpdates").Add_Click({
     if ($script:updatesBusy) { return }
-    $selected = @($updatePkgPanel.Children | Where-Object { $_ -is [System.Windows.Controls.CheckBox] -and $_.IsChecked })
+    $selected = @(foreach ($row in $updatePkgPanel.Children) { if ($row.Tag -is [System.Windows.Controls.CheckBox] -and $row.Tag.IsChecked) { $row.Tag } })
     if ($selected.Count -eq 0) {
         Show-ThemedDialog "No updates selected." "Info" "OK" "Information"
         return
@@ -378,6 +380,7 @@ function Get-UpdateCheckOutcome {
 function Start-UpdatesRun {
     param([string[]]$PkgIds = @())
     $script:updatesBusy = $true
+    $script:updateFailText = @{}
     Set-UpdatesStatus "Installing updates..."
     Show-ScyProgress -Border $updateProgressBorder -Bar $updateProgressBar -Label $updateProgressLabel `
                      -Text "Installing updates..." -Value $null
@@ -405,7 +408,7 @@ function Start-UpdatesRun {
                 $check  = Get-UpdateCheckOutcome -ExitCode $code -Lines $raw -Found ([Math]::Max($listed.Count, [int]$parsed.Summary))
                 if ($check.State -eq 'error') { return @{ CheckError = $check.Message } }
                 if ($listed.Count -eq 0 -and $parsed.Summary -gt 0) {
-                    return @{ CheckError = "winget lists $($parsed.Summary) update(s) Scy couldn't read - enable Show Output for details" }
+                    return @{ CheckError = "winget lists $($parsed.Summary) update(s) Scy couldn't read. Press Show output for details." }
                 }
                 if ($check.State -eq 'partial') {
                     & $emit @{ Kind = 'line'; Text = "! winget reported a problem, so the list may be incomplete: $($check.Message)" }
@@ -446,17 +449,20 @@ function Start-UpdatesRun {
 
             # Only what winget confirmed leaves the list; failed and unselected updates stay
             $updated   = @($ctx.Updated)
-            $pending   = if ($result.All) { @($result.Listed) } else { @($updatePkgPanel.Children | ForEach-Object { $_.DataContext }) }
-            $remaining = @($pending | Where-Object { $_ -and $updated -notcontains [string]$_.Id })
+            # Plain loops: pipelines are slow inside job callbacks
+            $pending   = if ($result.All) { @($result.Listed) } else { @(foreach ($row in $updatePkgPanel.Children) { if ($row.Tag) { $row.Tag.DataContext } }) }
+            $remaining = @(foreach ($p in $pending) { if ($p -and $updated -notcontains [string]$p.Id) { $p } })
             $failed    = $ctx.Failed.Count
             $summary   = "Updated $($updated.Count)" + $(if ($failed -gt 0) { ", $failed failed" } else { "" })
             Add-UpdatesOutput ("`r`n" + $(if ($failed -gt 0) { $script:_uCross } else { $script:_uCheck }) + " $summary.")
             Show-UpdateResults -Packages $remaining -Summary 0
+            # The rebuilt list keeps failed updates; keep their Failed pill (tooltip = winget's reason)
+            foreach ($id in $ctx.Failed) { Set-UpdateRowStatus $id "Failed" "DangerBrush" $script:updateFailText[$id] }
             if ($remaining.Count -gt 0) {
-                $updateStatusSub.Text = "$summary - the rest are still listed"
+                $updateStatusSub.Text = "$summary. The rest are still listed."
             } else {
                 Set-UpdateBadge "updated"
-                $updateStatusSub.Text = "$summary - run 'Check for Updates' to verify"
+                $updateStatusSub.Text = "$summary. Press Check for updates to confirm."
             }
             Show-ScyToast -Title "Scy" -Body "Updates finished: $summary."
             if ($hasRecent) {

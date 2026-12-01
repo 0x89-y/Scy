@@ -46,11 +46,19 @@ $adComputerSearchPlaceholder = Find "AdComputerSearchPlaceholder"
 $adComputerPanel             = Find "AdComputerPanel"
 $btnAdComputerLookup         = Find "BtnAdComputerLookup"
 
-$adOuOutput      = Find "AdOuOutput"
+$adOuPanel       = Find "AdOuPanel"
 $btnAdOuRefresh  = Find "BtnAdOuRefresh"
 
 $adDomainPanel   = Find "AdDomainPanel"
 $adShellOutput   = Find "AdShellOutput"
+$btnAdDomainLoad = Find "BtnAdDomainLoad"
+
+# Status line next to each page's primary button
+$adUserStatus     = Find "AdUserStatus"
+$adGroupStatus    = Find "AdGroupStatus"
+$adComputerStatus = Find "AdComputerStatus"
+$adOuStatus       = Find "AdOuStatus"
+$adDomainStatus   = Find "AdDomainStatus"
 $btnAdDomainInfo = Find "BtnAdDomainInfo"
 $btnAdForestInfo = Find "BtnAdForestInfo"
 $btnAdDcList     = Find "BtnAdDcList"
@@ -179,22 +187,142 @@ function Set-AdQueryRunning {
     $script:adQueryRunning = $On
     $ready = $script:adModuleAvailable -and $script:adDomainReachable -and -not $script:adCheckRunning
     foreach ($b in $script:adGatedButtons) { $b.IsEnabled = $ready -and -not $On }
+    $btnAdDomainLoad.IsEnabled = -not $On
+}
+
+# -- Result views ----------------------------------------------------------------
+# Query output arrives as tagged lines (##SECTION, ##KV, ...) and is drawn as
+# label/value Cards; ##OU lines become rows of the OU table.
+function Set-AdStatus {
+    param($TextBlock, [string]$Text, [string]$Brush = "MutedText")
+    $TextBlock.Text = $Text
+    $TextBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+}
+
+function New-AdText {
+    param([string]$Text, [string]$Brush = "FgBrush", [double]$Size = 12, [switch]$Mono, [switch]$Bold)
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.TextWrapping = "Wrap"
+    $tb.VerticalAlignment = "Center"
+    if ($Bold) { $tb.FontWeight = "SemiBold" }
+    if ($Mono) { $tb.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont") }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+function New-AdPill {
+    param([string]$Text, [string]$Brush)
+    $b = New-Object System.Windows.Controls.Border
+    $b.CornerRadius = [System.Windows.CornerRadius]::new(10)
+    $b.Padding = [System.Windows.Thickness]::new(7, 1, 7, 1)
+    $b.Margin  = [System.Windows.Thickness]::new(6, 0, 0, 0)
+    $b.VerticalAlignment = "Center"
+    $b.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "InputBgBrush")
+    $b.Child = New-AdText $Text $Brush -Size 11 -Bold
+    return $b
+}
+
+# New Card in $Ctx.Panel (title optional); later rows and pills go into it
+function Add-AdCard {
+    param($Ctx, [string]$Title)
+    $card = New-Object System.Windows.Controls.Border
+    $card.Style  = $window.Resources["Card"]
+    $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
+    $stack = New-Object System.Windows.Controls.StackPanel
+    $Ctx.Pills = $null
+    if ($Title) {
+        $hdr = New-Object System.Windows.Controls.Border
+        $hdr.Style = $window.Resources["CardHeader"]
+        $dock = New-Object System.Windows.Controls.DockPanel
+        $pills = New-Object System.Windows.Controls.StackPanel
+        $pills.Orientation = "Horizontal"
+        [System.Windows.Controls.DockPanel]::SetDock($pills, "Right")
+        $dock.Children.Add($pills) | Out-Null
+        $t = New-Object System.Windows.Controls.TextBlock
+        $t.Text  = $Title
+        $t.Style = $window.Resources["CardTitle"]
+        $t.TextTrimming = "CharacterEllipsis"
+        $dock.Children.Add($t) | Out-Null
+        $hdr.Child = $dock
+        $stack.Children.Add($hdr) | Out-Null
+        $Ctx.Pills = $pills
+    }
+    $card.Child = $stack
+    $Ctx.Panel.Children.Add($card) | Out-Null
+    $Ctx.Cur = $stack
+}
+
+# Values that are IDs, addresses or paths are shown in the mono font
+$script:adMonoLabels = @("SAM", "UPN", "DN", "DNS", "IPv4", "IP", "Hostname", "Domain SID", "Distinguished name", "PDC emulator",
+                         "RID master", "Infrastructure master", "Schema master", "Naming master", "Domain naming master")
+
+function New-AdKvRow {
+    param([string]$Label, [string]$Value, [string]$Brush = "FgBrush")
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(14, 7, 14, 7)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $g = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::new(170)
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $g.ColumnDefinitions.Add($c0); $g.ColumnDefinitions.Add($c1)
+    $l = New-AdText $Label "MutedText"
+    $v = if ([string]::IsNullOrWhiteSpace($Value)) { New-AdText ([string][char]0x2014) "MutedText" }
+         else { New-AdText $Value $Brush -Mono:($script:adMonoLabels -contains $Label) }
+    $v.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+    [System.Windows.Controls.Grid]::SetColumn($v, 1)
+    $g.Children.Add($l) | Out-Null
+    $g.Children.Add($v) | Out-Null
+    $b.Child = $g
+    return $b
+}
+
+# One OU table row, indented by depth
+function New-AdOuRow {
+    param([int]$Depth, [string]$Name, [string]$Description, [string]$Dn)
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(12 + 16 * $Depth, 7, 12, 7)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $s = New-Object System.Windows.Controls.StackPanel
+    $top = New-Object System.Windows.Controls.TextBlock
+    $top.FontSize = 12
+    $top.TextWrapping = "Wrap"
+    $top.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
+    $top.Inlines.Add([System.Windows.Documents.Run]::new($Name)) | Out-Null
+    if ($Description) {
+        $r = [System.Windows.Documents.Run]::new("   $Description")
+        $r.SetResourceReference([System.Windows.Documents.TextElement]::ForegroundProperty, "MutedText")
+        $top.Inlines.Add($r) | Out-Null
+    }
+    $s.Children.Add($top) | Out-Null
+    $dnText = New-AdText $Dn "MutedText" -Size 11 -Mono
+    $dnText.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    $s.Children.Add($dnText) | Out-Null
+    $b.Child = $s
+    return $b
 }
 
 # All AD-cmdlet work runs in a worker runspace via Start-ScyJob. The runspace
 # does not inherit modules, so each Work block re-imports ActiveDirectory.
 function Invoke-AdJob {
+    # Lines the action emits:
+    #   ##SECTION|title          new card with that title     ##DIV            next rows start a new card
+    #   ##KV|label|value         label/value row              ##KVA|label|value|brush   same, coloured
+    #   ##SUB|text               small heading inside a card  ##PILL|text|brush         status pill in the card header
+    #   ##STATUS|text[|brush]    status line by the button    ##OU|depth|name|desc|dn   OU table row
     param(
         [string]$Action,
         [hashtable]$Vars = @{},
         [System.Windows.Controls.Panel]$OutputPanel,
+        [System.Windows.Controls.TextBlock]$StatusText,
         [string]$Banner
     )
 
     $OutputPanel.Children.Clear()
-    if ($Banner) {
-        $OutputPanel.Children.Add((New-SectionHeader $Banner)) | Out-Null
-    }
+    Set-AdStatus $StatusText $Banner
 
     $vars2 = @{} + $Vars
     $vars2['__adAction'] = $Action
@@ -202,13 +330,13 @@ function Invoke-AdJob {
 
     Start-ScyJob `
         -Variables $vars2 `
-        -Context @{ Panel = $OutputPanel; Alt = [ref]$false } `
+        -Context @{ Panel = $OutputPanel; Status = $StatusText; StatusSet = $false; Cur = $null; Pills = $null } `
         -Work {
             param($emit)
             try {
                 Import-Module ActiveDirectory -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
             } catch {
-                & $emit "##KVA|Status|Failed to load ActiveDirectory module: $($_.Exception.Message)|DangerBrush"
+                & $emit "##STATUS|Couldn't load the ActiveDirectory module: $($_.Exception.Message)|DangerBrush"
                 return
             }
             try {
@@ -216,112 +344,64 @@ function Invoke-AdJob {
                 $out = & $sb $emit 2>&1 | Out-String
                 if ($out.Trim()) { & $emit ("##LINE|" + $out.TrimEnd()) }
             } catch {
-                & $emit ("##KVA|Error|" + $_.Exception.Message + "|DangerBrush")
+                & $emit ("##STATUS|" + $_.Exception.Message + "|DangerBrush")
             }
         } `
         -OnLine {
             param($line, $ctx)
-            $panel = $ctx.Panel
-            if ($line -eq '##CLEAR') {
-                $panel.Children.Clear()
-                $ctx.Alt.Value = $false
-                return
+            # No pipelines in here: they are slow in job callbacks
+            $tag = if ($line.StartsWith('##')) { $line.Substring(2).Split('|')[0] } else { '' }
+            $rest = if ($line.Contains('|')) { $line.Substring($line.IndexOf('|') + 1) } else { '' }
+            switch ($tag) {
+                'CLEAR'   { $ctx.Panel.Children.Clear(); $ctx.Cur = $null; return }
+                'DIV'     { $ctx.Cur = $null; return }
+                'SECTION' { Add-AdCard $ctx $rest; return }
+                'STATUS'  {
+                    $p = $rest.Split('|')
+                    Set-AdStatus $ctx.Status $p[0] $(if ($p.Count -ge 2 -and $p[1]) { $p[1] } else { "MutedText" })
+                    $ctx.StatusSet = $true
+                    return
+                }
+                'PILL'    {
+                    $p = $rest.Split('|')
+                    if ($ctx.Pills) { $ctx.Pills.Children.Add((New-AdPill $p[0] $p[1])) | Out-Null }
+                    return
+                }
+                'OU'      {
+                    $p = $rest.Split('|')
+                    $ctx.Panel.Children.Add((New-AdOuRow ([int]$p[0]) $p[1] $p[2] $p[3])) | Out-Null
+                    return
+                }
             }
-            if ($line -eq '##DIV') {
-                $panel.Children.Add((New-Separator)) | Out-Null
-                $ctx.Alt.Value = $false
-                return
+            if (-not $ctx.Cur) { Add-AdCard $ctx $null }
+            switch ($tag) {
+                'KV'  {
+                    $p = $rest.Split([char[]]'|', 2)
+                    $ctx.Cur.Children.Add((New-AdKvRow $p[0] $(if ($p.Count -ge 2) { $p[1] } else { '' }))) | Out-Null
+                }
+                'KVA' {
+                    $p = $rest.Split([char[]]'|', 3)
+                    $brush = if ($p.Count -ge 3 -and $p[2]) { $p[2] } else { 'FgBrush' }
+                    $ctx.Cur.Children.Add((New-AdKvRow $p[0] $(if ($p.Count -ge 2) { $p[1] } else { '' }) $brush)) | Out-Null
+                }
+                'SUB' {
+                    $t = New-AdText $rest.ToUpperInvariant() "MutedText" -Size 11
+                    $t.Margin = [System.Windows.Thickness]::new(14, 12, 14, 4)
+                    $ctx.Cur.Children.Add($t) | Out-Null
+                }
+                default {
+                    $text = if ($tag -eq 'LINE') { $rest } else { $line }
+                    $t = New-AdText $text -Size 11 -Mono
+                    $t.Margin = [System.Windows.Thickness]::new(14, 8, 14, 8)
+                    $ctx.Cur.Children.Add($t) | Out-Null
+                }
             }
-            if ($line -like '##SECTION|*') {
-                $title = $line.Substring(10)
-                $panel.Children.Add((New-SectionHeader $title)) | Out-Null
-                $ctx.Alt.Value = $false
-                return
-            }
-            if ($line -like '##KV|*') {
-                $rest = $line.Substring(5)
-                $parts = $rest -split '\|', 2
-                $label = if ($parts.Count -ge 1) { $parts[0] } else { '' }
-                $value = if ($parts.Count -ge 2) { $parts[1] } else { '' }
-                $row = New-InfoRow $label $value "FgBrush" $ctx.Alt.Value
-                $panel.Children.Add($row) | Out-Null
-                $ctx.Alt.Value = -not $ctx.Alt.Value
-                return
-            }
-            if ($line -like '##KVA|*') {
-                $rest = $line.Substring(6)
-                $parts = $rest -split '\|', 3
-                $label = if ($parts.Count -ge 1) { $parts[0] } else { '' }
-                $value = if ($parts.Count -ge 2) { $parts[1] } else { '' }
-                $brush = if ($parts.Count -ge 3 -and $parts[2]) { $parts[2] } else { 'FgBrush' }
-                $row = New-InfoRow $label $value $brush $ctx.Alt.Value
-                $panel.Children.Add($row) | Out-Null
-                $ctx.Alt.Value = -not $ctx.Alt.Value
-                return
-            }
-            if ($line -like '##LINE|*') {
-                $panel.Children.Add((New-PlainLine ($line.Substring(7)))) | Out-Null
-                return
-            }
-            $panel.Children.Add((New-PlainLine $line)) | Out-Null
         } `
         -OnComplete {
             param($result, $err, $ctx)
             Set-AdQueryRunning $false
-            if ($err) {
-                $ctx.Panel.Children.Add((New-InfoRow "Error" ([string]$err) "DangerBrush" $false)) | Out-Null
-            }
-        } | Out-Null
-}
-
-function Invoke-AdTextJob {
-    param(
-        [string]$Action,
-        [hashtable]$Vars = @{},
-        [System.Windows.Controls.TextBox]$OutputBox,
-        [string]$Banner
-    )
-
-    if ($Banner) {
-        Write-Output-Box $OutputBox $Banner -Clear
-        Write-Output-Box $OutputBox ('-' * 60)
-    }
-
-    $vars2 = @{} + $Vars
-    $vars2['__adAction'] = $Action
-    Set-AdQueryRunning $true
-
-    Start-ScyJob `
-        -Variables $vars2 `
-        -Context @{ Box = $OutputBox } `
-        -Work {
-            param($emit)
-            try {
-                Import-Module ActiveDirectory -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null
-            } catch {
-                & $emit "Failed to load ActiveDirectory module: $($_.Exception.Message)"
-                return
-            }
-            try {
-                $sb  = [scriptblock]::Create($__adAction)
-                $out = & $sb $emit 2>&1 | Out-String
-                if ($out.Trim()) { & $emit $out.TrimEnd() }
-            } catch {
-                & $emit "Error: $($_.Exception.Message)"
-            }
-        } `
-        -OnLine {
-            param($line, $ctx)
-            $ctx.Box.AppendText("$line`r`n")
-            $ctx.Box.ScrollToEnd()
-        } `
-        -OnComplete {
-            param($result, $err, $ctx)
-            Set-AdQueryRunning $false
-            if ($err) {
-                $ctx.Box.AppendText("`r`nError: $err`r`n")
-                $ctx.Box.ScrollToEnd()
-            }
+            if ($err) { Set-AdStatus $ctx.Status "Failed: $err" "DangerBrush" }
+            elseif (-not $ctx.StatusSet) { Set-AdStatus $ctx.Status "" }
         } | Out-Null
 }
 
@@ -441,7 +521,7 @@ $adUserSearchBox.Add_KeyDown({
 $btnAdUserLookup.Add_Click({
     $q = $adUserSearchBox.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($q)) {
-        Show-ThemedDialog "Enter a SAM, UPN, or display name first." "Active Directory" "OK" "Information"
+        Set-AdStatus $adUserStatus "Enter a logon name, UPN or display name first." "WarningBrush"
         return
     }
     $action = @'
@@ -451,22 +531,19 @@ $qe = $q.Replace("'", "''")
 $filter = "SamAccountName -eq '$qe' -or UserPrincipalName -eq '$qe' -or Name -like '*$qe*'"
 $users = Get-ADUser -Filter $filter -ResultSetSize 50 -Properties LockedOut,LastLogonDate,Enabled,AccountExpirationDate,Description,Title,EmailAddress,PasswordLastSet,PasswordNeverExpires,Department,MemberOf -ErrorAction Stop
 if (-not $users) {
-    & $emit "##KV|Status|No users found matching '$q'."
+    & $emit "##STATUS|No users match '$q'."
     return
 }
 # Capped so a broad "*name*" match on a large domain stays fast
-if (@($users).Count -ge 50) { & $emit "##KVA|Note|Showing the first 50 matches - refine the search to narrow it down|WarningBrush" }
-$first = $true
+$n = @($users).Count
+if ($n -ge 50) { & $emit "##STATUS|Showing the first 50 matches. Refine the search to narrow it down.|WarningBrush" }
+else           { & $emit ("##STATUS|" + $(if ($n -eq 1) { "1 user found." } else { "$n users found." })) }
 foreach ($u in $users) {
-    if (-not $first) { & $emit '##DIV' }
-    $first = $false
     & $emit ("##SECTION|" + $u.Name)
+    if ($u.Enabled) { & $emit "##PILL|Enabled|SuccessBrush" } else { & $emit "##PILL|Disabled|DangerBrush" }
+    if ($u.LockedOut) { & $emit "##PILL|Locked out|WarningBrush" }
     & $emit ("##KV|SAM|" + $u.SamAccountName)
     & $emit ("##KV|UPN|" + $u.UserPrincipalName)
-    if ($u.Enabled) { & $emit ("##KV|Enabled|True") }
-    else            { & $emit ("##KVA|Enabled|False|DangerBrush") }
-    if ($u.LockedOut) { & $emit ("##KVA|Locked out|True|WarningBrush") }
-    else              { & $emit ("##KV|Locked out|False") }
     & $emit ("##KV|Last logon|" + $u.LastLogonDate)
     & $emit ("##KV|Password set|" + $u.PasswordLastSet)
     & $emit ("##KV|Pwd never expires|" + $u.PasswordNeverExpires)
@@ -477,14 +554,14 @@ foreach ($u in $users) {
     & $emit ("##KV|Description|" + $u.Description)
     & $emit ("##KV|DN|" + $u.DistinguishedName)
     if ($u.MemberOf) {
-        & $emit "##SECTION|Member of"
+        & $emit "##SUB|Member of"
         foreach ($g in ($u.MemberOf | Sort-Object)) {
-            & $emit ("##KV| |" + $g)
+            & $emit ("##KV|" + ($g -replace '^CN=((?:\\,|[^,])+),.*$', '$1') + "|" + $g)
         }
     }
 }
 '@
-    Invoke-AdJob -Action $action -Vars @{ userQuery = $q } -OutputPanel $adUserPanel -Banner "Looking up users matching '$q'..."
+    Invoke-AdJob -Action $action -Vars @{ userQuery = $q } -OutputPanel $adUserPanel -StatusText $adUserStatus -Banner "Looking up users matching '$q'..."
 })
 
 # -- Groups --------------------------------------------------------------------
@@ -498,7 +575,7 @@ $adGroupSearchBox.Add_KeyDown({
 $btnAdGroupLookup.Add_Click({
     $q = $adGroupSearchBox.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($q)) {
-        Show-ThemedDialog "Enter a group name first." "Active Directory" "OK" "Information"
+        Set-AdStatus $adGroupStatus "Enter a group name first." "WarningBrush"
         return
     }
     $action = @'
@@ -508,15 +585,14 @@ $qe = $q.Replace("'", "''")
 $filter = "Name -eq '$qe' -or SamAccountName -eq '$qe' -or Name -like '*$qe*'"
 $groups = Get-ADGroup -Filter $filter -ResultSetSize 50 -Properties Description,GroupScope,GroupCategory,ManagedBy,Members -ErrorAction Stop
 if (-not $groups) {
-    & $emit "##KV|Status|No groups found matching '$q'."
+    & $emit "##STATUS|No groups match '$q'."
     return
 }
 # Capped so a broad "*name*" match on a large domain stays fast
-if (@($groups).Count -ge 50) { & $emit "##KVA|Note|Showing the first 50 matches - refine the search to narrow it down|WarningBrush" }
-$first = $true
+$n = @($groups).Count
+if ($n -ge 50) { & $emit "##STATUS|Showing the first 50 matches. Refine the search to narrow it down.|WarningBrush" }
+else           { & $emit ("##STATUS|" + $(if ($n -eq 1) { "1 group found." } else { "$n groups found." })) }
 foreach ($g in $groups) {
-    if (-not $first) { & $emit '##DIV' }
-    $first = $false
     & $emit ("##SECTION|" + $g.Name)
     & $emit ("##KV|SAM|" + $g.SamAccountName)
     & $emit ("##KV|Scope|" + $g.GroupScope)
@@ -527,13 +603,13 @@ foreach ($g in $groups) {
     & $emit ("##KV|DN|" + $g.DistinguishedName)
 }
 '@
-    Invoke-AdJob -Action $action -Vars @{ groupQuery = $q } -OutputPanel $adGroupPanel -Banner "Looking up groups matching '$q'..."
+    Invoke-AdJob -Action $action -Vars @{ groupQuery = $q } -OutputPanel $adGroupPanel -StatusText $adGroupStatus -Banner "Looking up groups matching '$q'..."
 })
 
 $btnAdGroupListMembers.Add_Click({
     $q = $adGroupSearchBox.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($q)) {
-        Show-ThemedDialog "Enter a group name first." "Active Directory" "OK" "Information"
+        Set-AdStatus $adGroupStatus "Enter a group name first." "WarningBrush"
         return
     }
     $action = @'
@@ -541,18 +617,18 @@ param($emit)
 $q  = $groupQuery
 $qe = $q.Replace("'", "''")
 $g  = Get-ADGroup -Filter "Name -eq '$qe' -or SamAccountName -eq '$qe'" -ErrorAction Stop | Select-Object -First 1
-if (-not $g) { & $emit ("##KV|Status|Group '$q' not found."); return }
-& $emit ("##SECTION|Members of " + $g.Name + " (recursive)")
+if (-not $g) { & $emit ("##STATUS|Group '$q' not found.|WarningBrush"); return }
 $members = Get-ADGroupMember -Identity $g.SamAccountName -Recursive -ErrorAction Stop |
            Sort-Object objectClass, SamAccountName
-if (-not $members) { & $emit "##KV|Status|(no members)"; return }
+if (-not $members) { & $emit ("##STATUS|" + $g.Name + " has no members."); return }
+$n = @($members).Count
+& $emit ("##STATUS|" + $g.Name + ": " + $(if ($n -eq 1) { "1 member" } else { "$n members" }) + ", including nested groups.")
+& $emit ("##SECTION|Members of " + $g.Name)
 foreach ($m in $members) {
-    & $emit ("##KV|" + $m.SamAccountName + "|[" + $m.objectClass + "] " + $m.Name)
+    & $emit ("##KV|" + $m.SamAccountName + "|" + $m.Name + " (" + $m.objectClass + ")")
 }
-& $emit '##DIV'
-& $emit ("##KV|Total|" + @($members).Count)
 '@
-    Invoke-AdJob -Action $action -Vars @{ groupQuery = $q } -OutputPanel $adGroupPanel -Banner "Listing members of '$q'..."
+    Invoke-AdJob -Action $action -Vars @{ groupQuery = $q } -OutputPanel $adGroupPanel -StatusText $adGroupStatus -Banner "Listing members of '$q'..."
 })
 
 # -- Computers -----------------------------------------------------------------
@@ -566,7 +642,7 @@ $adComputerSearchBox.Add_KeyDown({
 $btnAdComputerLookup.Add_Click({
     $q = $adComputerSearchBox.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($q)) {
-        Show-ThemedDialog "Enter a computer name first." "Active Directory" "OK" "Information"
+        Set-AdStatus $adComputerStatus "Enter a computer name first." "WarningBrush"
         return
     }
     $action = @'
@@ -576,20 +652,18 @@ $qe = $q.Replace("'", "''")
 $filter = "Name -eq '$qe' -or DNSHostName -eq '$qe' -or Name -like '*$qe*'"
 $comps = Get-ADComputer -Filter $filter -ResultSetSize 50 -Properties OperatingSystem,OperatingSystemVersion,LastLogonDate,Enabled,Description,IPv4Address,DNSHostName -ErrorAction Stop
 if (-not $comps) {
-    & $emit "##KV|Status|No computers found matching '$q'."
+    & $emit "##STATUS|No computers match '$q'."
     return
 }
 # Capped so a broad "*name*" match on a large domain stays fast
-if (@($comps).Count -ge 50) { & $emit "##KVA|Note|Showing the first 50 matches - refine the search to narrow it down|WarningBrush" }
-$first = $true
+$n = @($comps).Count
+if ($n -ge 50) { & $emit "##STATUS|Showing the first 50 matches. Refine the search to narrow it down.|WarningBrush" }
+else           { & $emit ("##STATUS|" + $(if ($n -eq 1) { "1 computer found." } else { "$n computers found." })) }
 foreach ($c in $comps) {
-    if (-not $first) { & $emit '##DIV' }
-    $first = $false
     & $emit ("##SECTION|" + $c.Name)
+    if ($c.Enabled) { & $emit "##PILL|Enabled|SuccessBrush" } else { & $emit "##PILL|Disabled|DangerBrush" }
     & $emit ("##KV|DNS|" + $c.DNSHostName)
     & $emit ("##KV|IPv4|" + $c.IPv4Address)
-    if ($c.Enabled) { & $emit ("##KV|Enabled|True") }
-    else            { & $emit ("##KVA|Enabled|False|DangerBrush") }
     & $emit ("##KV|OS|" + $c.OperatingSystem)
     & $emit ("##KV|OS version|" + $c.OperatingSystemVersion)
     & $emit ("##KV|Last logon|" + $c.LastLogonDate)
@@ -597,28 +671,26 @@ foreach ($c in $comps) {
     & $emit ("##KV|DN|" + $c.DistinguishedName)
 }
 '@
-    Invoke-AdJob -Action $action -Vars @{ computerQuery = $q } -OutputPanel $adComputerPanel -Banner "Looking up computers matching '$q'..."
+    Invoke-AdJob -Action $action -Vars @{ computerQuery = $q } -OutputPanel $adComputerPanel -StatusText $adComputerStatus -Banner "Looking up computers matching '$q'..."
 })
 
 # -- OUs -----------------------------------------------------------------------
 $btnAdOuRefresh.Add_Click({
     $action = @'
 param($emit)
+# Sorted by the DN read from the domain down, so each OU follows its parent
 $ous = Get-ADOrganizationalUnit -Filter * -Properties Description -ErrorAction Stop |
-       Sort-Object @{Expression={ $_.DistinguishedName.Length }}, DistinguishedName
-if (-not $ous) { & $emit "No OUs found."; return }
-& $emit ("Total OUs: " + @($ous).Count)
-& $emit ""
+       Sort-Object @{Expression={ $p = $_.DistinguishedName -split ',(?=OU=|DC=)'; [array]::Reverse($p); $p -join ',' }}
+if (-not $ous) { & $emit "##STATUS|No organizational units found."; return }
+$n = @($ous).Count
+& $emit ("##STATUS|" + $(if ($n -eq 1) { "1 organizational unit." } else { "$n organizational units." }))
 foreach ($o in $ous) {
-    $depth  = ([regex]::Matches($o.DistinguishedName, ',OU=')).Count
-    $indent = ' ' * ($depth * 2)
-    $line   = "{0}{1}" -f $indent, $o.Name
-    if ($o.Description) { $line += "  -  $($o.Description)" }
-    & $emit $line
-    & $emit ("{0}    {1}" -f $indent, $o.DistinguishedName)
+    $depth = ([regex]::Matches($o.DistinguishedName, ',OU=')).Count
+    # "|" separates the fields of the line
+    & $emit ("##OU|$depth|" + ([string]$o.Name -replace '\|', '/') + "|" + ([string]$o.Description -replace '\|', '/') + "|" + ([string]$o.DistinguishedName -replace '\|', '/'))
 }
 '@
-    Invoke-AdTextJob -Action $action -OutputBox $adOuOutput -Banner "Loading organizational units..."
+    Invoke-AdJob -Action $action -OutputPanel $adOuPanel -StatusText $adOuStatus -Banner "Loading organizational units..."
 })
 
 # -- Domain --------------------------------------------------------------------
@@ -642,7 +714,7 @@ foreach ($dc in (Get-ADDomainController -Filter * -ErrorAction Stop | Sort-Objec
     & $emit ("##KV|" + $dc.Name + "|" + $dc.Site)
 }
 '@
-    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -Banner "Domain info"
+    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -StatusText $adDomainStatus -Banner "Loading the domain..."
 })
 
 $btnAdForestInfo.Add_Click({
@@ -661,7 +733,7 @@ $f = Get-ADForest -ErrorAction Stop
 & $emit ("##KV|Global catalogs|" + ($f.GlobalCatalogs -join ', '))
 & $emit ("##KV|UPN suffixes|" + ($f.UPNSuffixes -join ', '))
 '@
-    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -Banner "Forest info"
+    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -StatusText $adDomainStatus -Banner "Loading the forest..."
 })
 
 $btnAdDcList.Add_Click({
@@ -669,7 +741,7 @@ $btnAdDcList.Add_Click({
     $action = @'
 param($emit)
 $dcs = Get-ADDomainController -Filter * -ErrorAction Stop | Sort-Object Site, Name
-& $emit ("##KV|Total DCs|" + @($dcs).Count)
+& $emit ("##STATUS|" + @($dcs).Count + " domain controllers.")
 $first = $true
 foreach ($dc in $dcs) {
     if (-not $first) { & $emit '##DIV' }
@@ -683,7 +755,7 @@ foreach ($dc in $dcs) {
     & $emit ("##KV|Read only|" + $dc.IsReadOnly)
 }
 '@
-    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -Banner "Domain controllers"
+    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -StatusText $adDomainStatus -Banner "Loading the domain controllers..."
 })
 
 $btnAdFsmo.Add_Click({
@@ -700,10 +772,25 @@ $f = Get-ADForest -ErrorAction Stop
 & $emit ("##KV|Schema master|" + $f.SchemaMaster)
 & $emit ("##KV|Domain naming master|" + $f.DomainNamingMaster)
 '@
-    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -Banner "FSMO roles"
+    Invoke-AdJob -Action $action -OutputPanel $adDomainPanel -StatusText $adDomainStatus -Banner "Loading the FSMO roles..."
 })
 
 $btnAdWhoami.Add_Click({
     Show-DomainOutput -Mode Shell
+    Set-AdStatus $adDomainStatus "Your account, groups and privileges (whoami /all)."
     Invoke-AdShellJob -Exe "whoami" -ArgString "/all" -OutputBox $adShellOutput -Banner "whoami /all"
+})
+
+# Load: (re)run the selected view. The segments load on click too; this is the
+# page's one primary action and works for the preselected Domain view.
+$btnAdDomainLoad.Add_Click({
+    foreach ($rb in @($btnAdDomainInfo, $btnAdForestInfo, $btnAdDcList, $btnAdFsmo, $btnAdWhoami)) {
+        if (-not $rb.IsChecked) { continue }
+        if ($rb.IsEnabled) {
+            $rb.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        } else {
+            Set-AdStatus $adDomainStatus "This needs the Active Directory module and a reachable domain controller (see the note above)." "WarningBrush"
+        }
+        return
+    }
 })

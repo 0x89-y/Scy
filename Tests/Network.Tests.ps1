@@ -66,3 +66,30 @@ Describe 'SSH key file names' {
         Test-SSHKeyFileName $Name | Should -Be $Expected
     }
 }
+
+Describe 'DNS switcher: current DNS text' {
+    BeforeAll {
+        . ([scriptblock]::Create((Get-ScySource 'Tabs\Tab-Network.ps1' -Function 'Split-DnsDisplay')))
+    }
+
+    It 'splits IPv4, IPv6 and the DoH marker' {
+        $d = Split-DnsDisplay '1.1.1.1, 1.0.0.1, 2606:4700:4700::1111  [DoH]'
+        $d.Kind | Should -Be 'Static'
+        $d.V4   | Should -Be @('1.1.1.1', '1.0.0.1')
+        $d.V6   | Should -Be @('2606:4700:4700::1111')
+        $d.DoH  | Should -BeTrue
+    }
+
+    It 'plain servers have DoH off' {
+        $d = Split-DnsDisplay '8.8.8.8'
+        $d.V4 | Should -Be @('8.8.8.8'); $d.V6.Count | Should -Be 0; $d.DoH | Should -BeFalse
+    }
+
+    It '<Text> -> <Kind>' -ForEach @(
+        @{ Text = 'DHCP (Automatic)'; Kind = 'Dhcp' }
+        @{ Text = 'Unknown';          Kind = 'Unknown' }
+        @{ Text = '';                 Kind = 'Unknown' }
+    ) {
+        (Split-DnsDisplay $Text).Kind | Should -Be $Kind
+    }
+}

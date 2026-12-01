@@ -33,6 +33,7 @@ $notesPreview    = Find "NotesPreview"
 if ($null -eq $script:notesPreviewMode) { $script:notesPreviewMode = $false }
 
 $notesTabsPanel  = Find "NotesTabsPanel"
+$notesTitle      = Find "NotesTitle"
 
 # ── Storage: one Markdown file per note ──────────────────────────
 # %APPDATA%\Scy\notes\<name>.md (see "User data folder" in Scy.ps1). The single
@@ -99,18 +100,13 @@ function Open-Note {
 
 function Show-NoteTabs {
     $notesTabsPanel.Children.Clear()
+    $notesTitle.Text = $script:currentNote
     foreach ($name in @(Get-NoteNames)) {
-        $btn = New-Object System.Windows.Controls.Button
-        $btn.Content = $name
+        # Same entry look as the side rails (accent bar on the open note)
+        $btn = New-RailEntry -Label $name -IsActive ($name -eq $script:currentNote) `
+                             -OnClick { param($s, $e) if ($s.Tag -ne $script:currentNote) { Open-Note $s.Tag } }
         $btn.Tag     = $name
-        $btn.Style   = $window.Resources["SecondaryButton"]
-        $btn.Margin  = [System.Windows.Thickness]::new(0, 0, 6, 6)
         $btn.ToolTip = "Right-click to rename or delete"
-        if ($name -eq $script:currentNote) {
-            $btn.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, "AccentBrush")
-            $btn.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, "AccentBrush")
-        }
-        $btn.Add_Click({ param($s, $e) if ($s.Tag -ne $script:currentNote) { Open-Note $s.Tag } })
 
         $menu = New-Object System.Windows.Controls.ContextMenu
         $miRename = New-Object System.Windows.Controls.MenuItem
@@ -127,14 +123,8 @@ function Show-NoteTabs {
 
         $notesTabsPanel.Children.Add($btn) | Out-Null
     }
-
-    $newBtn = New-Object System.Windows.Controls.Button
-    $newBtn.Content = "+ New"
-    $newBtn.Style   = $window.Resources["SecondaryButton"]
-    $newBtn.Margin  = [System.Windows.Thickness]::new(0, 0, 6, 6)
-    $newBtn.Add_Click({ New-Note })
-    $notesTabsPanel.Children.Add($newBtn) | Out-Null
 }
+(Find "BtnNotesNew").Add_Click({ New-Note })
 
 function New-Note {
     $suggest = Resolve-NoteName ("Note " + (@(Get-NoteNames).Count + 1))

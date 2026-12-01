@@ -5,15 +5,19 @@ $sfcDismProgress    = Find "SfcDismProgress"
 $sfcDismOutput      = Find "SfcDismOutput"
 $sfcDismResultCard  = Find "SfcDismResultCard"
 $sfcDismResultPanel = Find "SfcDismResultPanel"
-$btnSfcRun          = Find "BtnSfcRun"
-$btnDismRun         = Find "BtnDismRun"
-$btnSfcDismBoth     = Find "BtnSfcDismBoth"
-$btnSfcDismStop     = Find "BtnSfcDismStop"
+$btnSfcDismStart    = Find "BtnSfcDismStart"
+$sfcDismModeSfc     = Find "SfcDismModeSfc"
+$sfcDismModeDism    = Find "SfcDismModeDism"
+$sfcDismModeBoth    = Find "SfcDismModeBoth"
 $btnToggleSfcDismLog = Find "BtnToggleSfcDismLog"
 
 $script:sfcDismProcHolder = [System.Collections.ArrayList]::new()
 # Shared with the worker: Stop sets Requested so the remaining steps don't start.
 $script:sfcDismCancel = [hashtable]::Synchronized(@{ Requested = $false })
+$script:sfcDismRunning = $false
+# Pills of the step rows shown while running, in run order
+$script:sfcDismStepPills = @()
+$script:sfcDismToolNames = @{ sfc = "SFC /scannow"; dism = "DISM /RestoreHealth" }
 
 # -- Toggle output log visibility -----------------------------------------------
 $btnToggleSfcDismLog.Add_Click({
@@ -27,18 +31,42 @@ $btnToggleSfcDismLog.Add_Click({
 })
 
 # -- UI state helpers --------------------------------------------------------
-function Set-SfcDismBusy([string]$msg) {
-    $sfcDismStatus.Text        = $msg
-    $sfcDismStatus.Foreground  = $window.Resources["WarningBrush"]
-    $sfcDismProgress.Value     = 0
-    $footerStatus.Text         = "Scy - $msg"
-    $btnSfcRun.IsEnabled       = $false
-    $btnDismRun.IsEnabled      = $false
-    $btnSfcDismBoth.IsEnabled  = $false
-    $btnSfcDismStop.IsEnabled  = $true
-    $sfcDismResultCard.Visibility = "Collapsed"
+# While running, Start turns into Stop and the choice is locked. Each step gets
+# a row with a Waiting pill that the worker's 'step' messages move to Running.
+function Set-SfcDismBusy([string]$msg, [string[]]$Commands) {
+    Set-SysText $sfcDismStatus $msg "SubTextBrush"
+    $sfcDismProgress.Value      = 0
+    $sfcDismProgress.Visibility = "Visible"
+    $footerStatus.Text          = "Scy - $msg"
+    $script:sfcDismRunning      = $true
+    $btnSfcDismStart.Content    = "Stop"
+    foreach ($rb in @($sfcDismModeSfc, $sfcDismModeDism, $sfcDismModeBoth)) { $rb.IsEnabled = $false }
     $sfcDismResultPanel.Children.Clear()
+    $script:sfcDismStepPills = @()
+    foreach ($c in $Commands) {
+        $pill = New-SysPill "Waiting" "MutedText"
+        $script:sfcDismStepPills += $pill
+        $sfcDismResultPanel.Children.Add((New-SfcDismStepRow $script:sfcDismToolNames[$c] "" $pill)) | Out-Null
+    }
+    Close-SysRows $sfcDismResultPanel
+    $sfcDismResultCard.Visibility = "Visible"
     $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
+}
+
+function Set-SfcDismReady {
+    $script:sfcDismRunning      = $false
+    $btnSfcDismStart.Content    = "Start"
+    $btnSfcDismStart.IsEnabled  = $true
+    $sfcDismProgress.Visibility = "Collapsed"
+    foreach ($rb in @($sfcDismModeSfc, $sfcDismModeDism, $sfcDismModeBoth)) { $rb.IsEnabled = $true }
+}
+
+# Step row: command (mono) | details (muted) | status pill
+function New-SfcDismStepRow {
+    param([string]$Tool, [string]$Details, $Pill)
+    $detail = New-SysText $Details "MutedText" -Wrap
+    $Pill.HorizontalAlignment = "Right"
+    return New-SysTableRow @((New-SysText $Tool -Mono), $detail, $Pill) @(170, "*", 96)
 }
 
 # -- Core runner (background runspace) ---------------------------------------
@@ -48,7 +76,7 @@ function Start-SfcDismRunner {
         [string]$StatusLabel
     )
 
-    Set-SfcDismBusy $StatusLabel
+    Set-SfcDismBusy $StatusLabel $Commands
     $sfcDismOutput.Text = ""
     $script:sfcDismCancel.Requested = $false
 
@@ -204,13 +232,16 @@ function Start-SfcDismRunner {
 
         # == Run the requested commands ==========================================
         $allResults = @()
+        $stepIndex  = -1
 
         foreach ($cmd in $_commands) {
+            $stepIndex++
             $toolName = if ($cmd -eq "sfc") { "SFC /scannow" } else { "DISM RestoreHealth" }
             if ($_cancel.Requested) {
                 $allResults += @{ Tool = $toolName; Status = "Cancelled"; Color = "MutedText"; Details = @("Not started: stopped by you.") }
                 continue
             }
+            & $emit @{ Kind = 'step'; Index = $stepIndex }
             $run = RunTool $cmd
             # A killed run exits with -1 and no result text; don't read that as a failure.
             if ($_cancel.Requested) {
@@ -299,21 +330,22 @@ function Start-SfcDismRunner {
             'line'     { $sfcDismOutput.AppendText($m.Text + "`r`n"); $sfcDismOutput.ScrollToEnd() }
             'status'   { $sfcDismStatus.Text = $m.Text; $footerStatus.Text = "Scy - " + $m.Text }
             'progress' { $sfcDismProgress.Value = $m.Value }
+            'step'     {
+                if ($m.Index -lt $script:sfcDismStepPills.Count) {
+                    Set-SysText $script:sfcDismStepPills[$m.Index].Child "Running" "AccentBrush"
+                }
+            }
         }
     } `
     -OnComplete {
         param($results, $err, $ctx)
         $script:sfcDismProcHolder.Clear()
         $footerStatus.Text          = "Ready"
-        $btnSfcRun.IsEnabled        = $true
-        $btnDismRun.IsEnabled       = $true
-        $btnSfcDismBoth.IsEnabled   = $true
-        $btnSfcDismStop.IsEnabled   = $false
-        $sfcDismProgress.Value      = 100
+        Set-SfcDismReady
 
         if ($err) {
-            $sfcDismStatus.Text       = "Failed: " + $err.Exception.Message
-            $sfcDismStatus.Foreground = $window.Resources["DangerBrush"]
+            Set-SysText $sfcDismStatus ("Failed: " + $err.Exception.Message) "DangerBrush"
+            foreach ($p in $script:sfcDismStepPills) { Set-SysText $p.Child "Error" "DangerBrush" }
             return
         }
 
@@ -321,19 +353,22 @@ function Start-SfcDismRunner {
         $sfcDismResultPanel.Children.Clear()
         $sfcDismResultCard.Visibility = "Visible"
         foreach ($r in $results) { Add-SfcDismResultRow $r }
+        Close-SysRows $sfcDismResultPanel
 
-        if ($results | Where-Object { $_.Status -eq "Cancelled" }) {
-            $sfcDismStatus.Text = "Cancelled"; $finalColor = "MutedText"
-        } elseif ($results | Where-Object { $_.Status -in "Failed", "Error" }) {
-            $sfcDismStatus.Text = "Completed with issues"; $finalColor = "DangerBrush"
-        } elseif ($results | Where-Object { $_.Status -eq "Repaired" }) {
-            $sfcDismStatus.Text = "Completed -- repairs were made"; $finalColor = "WarningBrush"
-        } elseif ($results | Where-Object { $_.Status -eq "Finished" }) {
-            $sfcDismStatus.Text = "Completed -- see the result below"; $finalColor = "MutedText"
+        # Plain foreach loops: pipelines are slow inside job callbacks
+        $statuses = foreach ($r in $results) { $r.Status }
+        if ($statuses -contains "Cancelled") {
+            $msg = "Cancelled"; $finalColor = "MutedText"
+        } elseif ($statuses -contains "Failed" -or $statuses -contains "Error") {
+            $msg = "Completed with issues"; $finalColor = "DangerBrush"
+        } elseif ($statuses -contains "Repaired") {
+            $msg = "Completed - repairs were made"; $finalColor = "WarningBrush"
+        } elseif ($statuses -contains "Finished") {
+            $msg = "Completed - see the result below"; $finalColor = "MutedText"
         } else {
-            $sfcDismStatus.Text = "Completed -- system is healthy"; $finalColor = "SuccessBrush"
+            $msg = "Completed - system is healthy"; $finalColor = "SuccessBrush"
         }
-        $sfcDismStatus.Foreground = $window.Resources[$finalColor]
+        Set-SysText $sfcDismStatus $msg $finalColor
 
         if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
             foreach ($r in $results) {
@@ -347,66 +382,39 @@ function Start-SfcDismRunner {
     } | Out-Null
 }
 
-# -- Result card row (UI thread) ---------------------------------------------
+# -- Step result row (UI thread) ---------------------------------------------
 # $Result.Color is a theme resource key (SuccessBrush, ...), not a hex value.
 function Add-SfcDismResultRow {
     param([hashtable]$Result)
-
-    $sp = New-Object System.Windows.Controls.StackPanel
-    $sp.Orientation = "Horizontal"
-    $sp.Margin = "0,3,0,3"
-
-    $icon = New-Object System.Windows.Controls.TextBlock
-    $icon.FontSize = 13
-    $icon.Margin   = "0,0,8,0"
-    $icon.Text = switch ($Result.Status) {
-        "Healthy"  { [string][char]0x2714 }
-        "Repaired" { [string][char]0x26A0 }
-        "Finished" { [string][char]0x2139 }
-        default    { [string][char]0x2716 }
+    $pillText = switch ($Result.Status) {
+        "Healthy"  { "OK" }
+        "Finished" { "Done" }
+        default    { [string]$Result.Status }
     }
-    $icon.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Result.Color)
-    $sp.Children.Add($icon) | Out-Null
-
-    $lbl = New-Object System.Windows.Controls.TextBlock
-    $lbl.Text       = "$($Result.Tool)  --  $($Result.Status)"
-    $lbl.FontSize   = 12
-    $lbl.FontWeight = "SemiBold"
-    $lbl.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-    $sp.Children.Add($lbl) | Out-Null
-    $sfcDismResultPanel.Children.Add($sp) | Out-Null
-
-    foreach ($d in $Result.Details) {
-        $dt = New-Object System.Windows.Controls.TextBlock
-        $dt.Text         = "   $d"
-        $dt.FontSize     = 11
-        $dt.Margin       = "20,1,0,1"
-        $dt.TextWrapping = "Wrap"
-        $dt.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $sfcDismResultPanel.Children.Add($dt) | Out-Null
-    }
+    $pill = New-SysPill $pillText $Result.Color
+    $sfcDismResultPanel.Children.Add((New-SfcDismStepRow $Result.Tool (@($Result.Details) -join " ") $pill)) | Out-Null
 }
 
-# -- Button handlers ---------------------------------------------------------
-$btnSfcRun.Add_Click({
-    Start-SfcDismRunner -Commands @("sfc") -StatusLabel "Running SFC /scannow..."
-})
-
-$btnDismRun.Add_Click({
-    Start-SfcDismRunner -Commands @("dism") -StatusLabel "Running DISM RestoreHealth..."
-})
-
-$btnSfcDismBoth.Add_Click({
-    Start-SfcDismRunner -Commands @("dism","sfc") -StatusLabel "Running DISM + SFC..."
-})
-
-$btnSfcDismStop.Add_Click({
+# -- Start / Stop --------------------------------------------------------------
+function Stop-SfcDism {
     $script:sfcDismCancel.Requested = $true
-    $sfcDismStatus.Text = "Stopping..."
+    $btnSfcDismStart.IsEnabled = $false   # back on when the run finishes
+    Set-SysText $sfcDismStatus "Stopping..." "SubTextBrush"
     if ($script:sfcDismProcHolder.Count -gt 0) {
         $p = $script:sfcDismProcHolder[0]
         if ($p -and -not $p.HasExited) {
             try { $p.Kill() } catch {}
         }
+    }
+}
+
+$btnSfcDismStart.Add_Click({
+    if ($script:sfcDismRunning) { Stop-SfcDism; return }
+    if ($sfcDismModeSfc.IsChecked) {
+        Start-SfcDismRunner -Commands @("sfc") -StatusLabel "Running SFC /scannow..."
+    } elseif ($sfcDismModeDism.IsChecked) {
+        Start-SfcDismRunner -Commands @("dism") -StatusLabel "Running DISM RestoreHealth..."
+    } else {
+        Start-SfcDismRunner -Commands @("dism","sfc") -StatusLabel "Running DISM + SFC..."
     }
 })

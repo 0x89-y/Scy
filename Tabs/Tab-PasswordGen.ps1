@@ -2,8 +2,7 @@
 
 $btnPwdGenerate   = Find "BtnPwdGenerate"
 $btnPwdCopy       = Find "BtnPwdCopy"
-$btnPwdLenMinus   = Find "BtnPwdLenMinus"
-$btnPwdLenPlus    = Find "BtnPwdLenPlus"
+$pwdLengthSlider  = Find "PwdLengthSlider"
 $btnPwdCntMinus   = Find "BtnPwdCntMinus"
 $btnPwdCntPlus    = Find "BtnPwdCntPlus"
 $btnPwdModeChars  = Find "BtnPwdModeChars"
@@ -22,9 +21,17 @@ $pwdLower         = Find "PwdLower"
 $pwdDigits        = Find "PwdDigits"
 $pwdSymbols       = Find "PwdSymbols"
 $pwdAmbiguous     = Find "PwdAmbiguous"
-$pwdOutputBox     = Find "PwdOutputBox"
+$pwdResultRows    = Find "PwdResultRows"
+$pwdEmpty         = Find "PwdEmpty"
+$pwdStrengthPill  = Find "PwdStrengthPill"
 $pwdStrengthLabel = Find "PwdStrengthLabel"
 $pwdStatus        = Find "PwdStatus"
+$script:pwdResults = @()   # the passwords currently shown
+
+function Set-PwdStatus([string]$Text, [string]$Brush = "MutedText") {
+    $pwdStatus.Text = $Text
+    $pwdStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+}
 
 # ── Mode: random characters or a passphrase of random words ──────
 # Each mode keeps its own length (characters vs words).
@@ -63,25 +70,33 @@ function Set-PwdMode {
     $script:pwdMode = $Mode
     $isPhrase = ($Mode -eq "Phrase")
 
+    # Range first: the slider clamps its value, which the box then follows
+    $pwdLengthSlider.Minimum     = $script:pwdRange[$Mode][0]
+    $pwdLengthSlider.Maximum     = $script:pwdRange[$Mode][1]
     $pwdLengthBox.Text           = $script:pwdLength[$Mode]
     $pwdLengthLabel.Text         = if ($isPhrase) { "Words" } else { "Length" }
-    $pwdLengthHint.Text          = if ($isPhrase) { "words  (3 - 12)" } else { "characters  (4 - 128)" }
+    $pwdLengthHint.Text          = if ($isPhrase) { "words (3 to 12)" } else { "characters (4 to 128)" }
     $pwdCharOptions.Visibility   = if ($isPhrase) { "Collapsed" } else { "Visible" }
     $pwdPhraseOptions.Visibility = if ($isPhrase) { "Visible" } else { "Collapsed" }
-
-    foreach ($pair in @(@($btnPwdModeChars, (-not $isPhrase)), @($btnPwdModePhrase, $isPhrase))) {
-        $key = if ($pair[1]) { "AccentBrush" } else { "BorderBrush" }
-        $pair[0].SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, $key)
-        $pair[0].SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, $(if ($pair[1]) { "AccentBrush" } else { "SubTextBrush" }))
-    }
+    $btnPwdModeChars.IsChecked   = -not $isPhrase
+    $btnPwdModePhrase.IsChecked  = $isPhrase
 }
+
+# Slider and box stay in step; the box also takes typed values (clamped on Generate)
+$pwdLengthSlider.Add_ValueChanged({
+    $v = [string][int]$pwdLengthSlider.Value
+    if ($pwdLengthBox.Text -ne $v) { $pwdLengthBox.Text = $v }
+})
+$pwdLengthBox.Add_TextChanged({
+    $v = 0
+    if ([int]::TryParse($pwdLengthBox.Text, [ref]$v) -and $v -ge $pwdLengthSlider.Minimum -and
+        $v -le $pwdLengthSlider.Maximum -and [int]$pwdLengthSlider.Value -ne $v) { $pwdLengthSlider.Value = $v }
+})
 
 $btnPwdModeChars.Add_Click({  Set-PwdMode "Chars" })
 $btnPwdModePhrase.Add_Click({ Set-PwdMode "Phrase" })
 Set-PwdMode "Chars"
 
-$btnPwdLenMinus.Add_Click({ $pwdLengthBox.Text = [Math]::Max($script:pwdRange[$script:pwdMode][0], (Get-PwdLength) - 1) })
-$btnPwdLenPlus.Add_Click({  $pwdLengthBox.Text = [Math]::Min($script:pwdRange[$script:pwdMode][1], (Get-PwdLength) + 1) })
 $btnPwdCntMinus.Add_Click({ $pwdCountBox.Text = [Math]::Max(1,  (Get-PwdCount) - 1) })
 $btnPwdCntPlus.Add_Click({  $pwdCountBox.Text = [Math]::Min(20, (Get-PwdCount) + 1) })
 
@@ -155,8 +170,7 @@ function Invoke-GeneratePasswords {
         if ($script:pwdMode -eq "Phrase") {
             $words = Get-PwdWordList
             if ($words.Count -lt 1000) {
-                $pwdStatus.Text       = "Word list missing or damaged: $($script:pwdWordListPath)"
-                $pwdStatus.Foreground = $window.Resources["DangerBrush"]
+                Set-PwdStatus "Word list missing or damaged: $($script:pwdWordListPath)" "DangerBrush"
                 return
             }
             $addNumber = [bool]$pwdPhraseNumber.IsChecked
@@ -178,8 +192,7 @@ function Invoke-GeneratePasswords {
             $charset = -join $sets
 
             if ($charset.Length -eq 0) {
-                $pwdStatus.Text       = "Select at least one character type."
-                $pwdStatus.Foreground = $window.Resources["DangerBrush"]
+                Set-PwdStatus "Select at least one character type." "DangerBrush"
                 return
             }
             for ($p = 0; $p -lt $count; $p++) {
@@ -192,18 +205,68 @@ function Invoke-GeneratePasswords {
         $rng.Dispose()
     }
 
-    $pwdOutputBox.Text = $passwords -join "`n"
+    $script:pwdResults = @($passwords)
+    Show-PwdResults
 
     $strength = Get-PasswordStrength -Bits $bits
-    $pwdStrengthLabel.Text       = "$($strength.Label)  -  $([Math]::Round($bits)) bits"
-    $pwdStrengthLabel.Foreground = $window.Resources[$strength.Color]
+    $pwdStrengthLabel.Text = "$($strength.Label), $([Math]::Round($bits)) bits"
+    $pwdStrengthLabel.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $strength.Color)
+    $pwdStrengthPill.ToolTip    = "Entropy: how many guesses an attacker needs (2^bits)"
+    $pwdStrengthPill.Visibility = "Visible"
 
     $what = if ($script:pwdMode -eq "Phrase") { "passphrase" } else { "password" }
     $countText = if ($count -eq 1) { "1 $what" } else { "$count $($what)s" }
-    $pwdStatus.Text       = "Generated $countText - $length $unit each"
-    $pwdStatus.Foreground = $window.Resources["SuccessBrush"]
+    Set-PwdStatus "Generated $countText, $length $unit each."
 
-    $btnPwdCopy.IsEnabled = $true
+    $btnPwdCopy.Visibility = "Visible"
+}
+
+# One row per password: the value (selectable, MonoFont) and a copy icon
+function Show-PwdResults {
+    $pwdResultRows.Children.Clear()
+    $pwdEmpty.Visibility = if ($script:pwdResults.Count) { "Collapsed" } else { "Visible" }
+    $first = $true
+    foreach ($pw in $script:pwdResults) {
+        $row = New-Object System.Windows.Controls.Border
+        $row.Padding = [System.Windows.Thickness]::new(14, 7, 14, 7)
+        $row.BorderThickness = [System.Windows.Thickness]::new(0, $(if ($first) { 0 } else { 1 }), 0, 0)
+        $row.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+        $first = $false
+
+        $grid = New-Object System.Windows.Controls.Grid
+        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto
+        $grid.ColumnDefinitions.Add($c0); $grid.ColumnDefinitions.Add($c1)
+
+        $tb = New-Object System.Windows.Controls.TextBox
+        $tb.Text = $pw
+        $tb.IsReadOnly = $true
+        $tb.BorderThickness = [System.Windows.Thickness]::new(0)
+        $tb.Background = [System.Windows.Media.Brushes]::Transparent
+        $tb.FontSize = 14
+        $tb.TextWrapping = "Wrap"
+        $tb.VerticalAlignment = "Center"
+        $tb.SetResourceReference([System.Windows.Controls.Control]::FontFamilyProperty, "MonoFont")
+        $tb.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, "FgBrush")
+        $tb.SetResourceReference([System.Windows.Controls.Primitives.TextBoxBase]::CaretBrushProperty, "FgBrush")
+        $tb.SetResourceReference([System.Windows.Controls.Primitives.TextBoxBase]::SelectionBrushProperty, "AccentBrush")
+
+        $copy = New-Object System.Windows.Controls.Button
+        $copy.Style = $window.Resources["CopyButton"]
+        $copy.Content = [string][char]0xE8C8
+        $copy.FontFamily = New-Object System.Windows.Media.FontFamily("Segoe MDL2 Assets")
+        $copy.FontSize = 11
+        $copy.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
+        $copy.ToolTip = "Copy"
+        $copy.Tag = $pw
+        $copy.Add_Click({ param($s, $e) Copy-PwdSecret ([string]$s.Tag) })
+        [System.Windows.Controls.Grid]::SetColumn($copy, 1)
+
+        $grid.Children.Add($tb)   | Out-Null
+        $grid.Children.Add($copy) | Out-Null
+        $row.Child = $grid
+        $pwdResultRows.Children.Add($row) | Out-Null
+    }
 }
 
 $btnPwdGenerate.Add_Click({ Invoke-GeneratePasswords })
@@ -236,25 +299,18 @@ $script:pwdClearTimer.Add_Tick({
     $script:pwdCopiedText = $null
 })
 
-$btnPwdCopy.Add_Click({
-    if ([string]::IsNullOrEmpty($pwdOutputBox.Text)) { return }
+function Copy-PwdSecret([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return }
     try {
-        Set-SecretClipboard $pwdOutputBox.Text
+        Set-SecretClipboard $Text
     } catch {
-        $pwdStatus.Text       = "Could not copy: $($_.Exception.Message)"
-        $pwdStatus.Foreground = $window.Resources["DangerBrush"]
+        Set-PwdStatus "Could not copy: $($_.Exception.Message)" "DangerBrush"
         return
     }
-    $script:pwdCopiedText = $pwdOutputBox.Text
+    $script:pwdCopiedText = $Text
     $script:pwdClearTimer.Stop(); $script:pwdClearTimer.Start()
-    $pwdStatus.Text       = "Copied - kept out of clipboard history, and cleared from the clipboard in 30 seconds."
-    $pwdStatus.Foreground = $window.Resources["SuccessBrush"]
-    $btnPwdCopy.Content = "Copied!"
-    $copyTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $copyTimer.Interval = [TimeSpan]::FromSeconds(2)
-    $copyTimer.Add_Tick({
-        $args[0].Stop()
-        $btnPwdCopy.Content = "Copy"
-    })
-    $copyTimer.Start()
-})
+    Set-PwdStatus "Copied. Kept out of clipboard history and cleared from the clipboard in 30 seconds."
+}
+
+$btnPwdCopy.Add_Click({ Copy-PwdSecret ($script:pwdResults -join "`r`n") })
+

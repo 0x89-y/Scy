@@ -188,12 +188,12 @@ function Build-TweakRow {
     $caution       = if ($tweakMeta -and $tweakMeta.caution) { $true } else { $false }
     $takesEffect   = if ($tweakMeta -and $tweakMeta.takesEffect -in "signout", "reboot") { [string]$tweakMeta.takesEffect } else { $null }
 
-    # cy-design divided-list row: flush, hairline bottom divider, 24px inset
+    # Card list row: hairline bottom divider, inset to line up with the card header
     $border = New-Object System.Windows.Controls.Border
     $border.Background      = [System.Windows.Media.Brushes]::Transparent
     $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
     $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-    $border.Padding         = [System.Windows.Thickness]::new(24, 10, 24, 10)
+    $border.Padding         = [System.Windows.Thickness]::new(14, 10, 14, 10)
     $border.Cursor          = [System.Windows.Input.Cursors]::Hand
     $border.Add_MouseEnter({ $this.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "HoverSurfaceBrush") })
     $border.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
@@ -435,11 +435,11 @@ function Rebuild-TweaksPanel {
     $tweakDirs = Get-ChildItem -Path $tweaksFolder -Directory -ErrorAction SilentlyContinue | Sort-Object Name
     if (-not $tweakDirs -or $tweakDirs.Count -eq 0) {
         $emptyBlock              = New-Object System.Windows.Controls.TextBlock
-        $emptyBlock.Text         = 'No tweaks yet. Click "+ Add tweak" to create one.'
+        $emptyBlock.Text         = 'No tweaks yet. Use "+ Add" to create one.'
         $emptyBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $emptyBlock.FontSize     = 13
+        $emptyBlock.FontSize     = 12
         $emptyBlock.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $emptyBlock.Margin       = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $emptyBlock.Margin       = [System.Windows.Thickness]::new(14, 14, 14, 15)
         $groupPanel.Children.Add($emptyBlock) | Out-Null
         Update-TweakFooterCounts
         return
@@ -468,23 +468,48 @@ function Rebuild-TweaksPanel {
     foreach ($gName in $sortedKeys) {
         $rows = $groups[$gName]
 
-        # No group header: the rail carries the categories now, so each group is
-        # just a flush run of rows. "All tweaks" then reads as one continuous
-        # divided list (each row draws its own bottom hairline).
-        $itemsPanel = New-Object System.Windows.Controls.StackPanel
+        # Group = card-header row (shown under "All tweaks" and while searching,
+        # see Set-TweaksSubNav) + its rows, each drawing its own bottom hairline.
+        $container  = New-Object System.Windows.Controls.StackPanel
+        $header     = New-Object System.Windows.Controls.Border
+        $header.Style = $window.Resources["CardHeader"]
+        $headerDock = New-Object System.Windows.Controls.DockPanel
+        $headerNote = New-Object System.Windows.Controls.TextBlock
+        $headerNote.Text     = if (@($rows).Count -eq 1) { "1 tweak" } else { "$(@($rows).Count) tweaks" }
+        $headerNote.FontSize = 12
+        $headerNote.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $headerNote.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+        [System.Windows.Controls.DockPanel]::SetDock($headerNote, [System.Windows.Controls.Dock]::Right)
+        $headerTitle = New-Object System.Windows.Controls.TextBlock
+        $headerTitle.Text  = $gName
+        $headerTitle.Style = $window.Resources["CardTitle"]
+        $headerDock.Children.Add($headerNote)  | Out-Null
+        $headerDock.Children.Add($headerTitle) | Out-Null
+        $header.Child = $headerDock
+        $container.Children.Add($header) | Out-Null
 
+        $itemsPanel = New-Object System.Windows.Controls.StackPanel
         foreach ($row in $rows) {
             $itemsPanel.Children.Add($row.Border) | Out-Null
         }
+        $container.Children.Add($itemsPanel) | Out-Null
 
         foreach ($r in $rows) {
             $r.CheckBox.Add_Checked({   Update-TweakFooterCounts })
             $r.CheckBox.Add_Unchecked({ Update-TweakFooterCounts })
         }
 
-        $groupPanel.Children.Add($itemsPanel) | Out-Null
-        $script:tweakGroupPanels[$gName] = @{ Container = $itemsPanel; ItemsPanel = $itemsPanel; Rows = $rows }
+        $groupPanel.Children.Add($container) | Out-Null
+        $script:tweakGroupPanels[$gName] = @{ Container = $container; Header = $header; ItemsPanel = $itemsPanel; Rows = $rows }
     }
+    # Shown by the search box when nothing matches
+    $script:tweakNoMatch = New-Object System.Windows.Controls.TextBlock
+    $script:tweakNoMatch.Text       = "No tweaks match your search."
+    $script:tweakNoMatch.FontSize   = 12
+    $script:tweakNoMatch.Margin     = [System.Windows.Thickness]::new(14, 14, 14, 15)
+    $script:tweakNoMatch.Visibility = "Collapsed"
+    $script:tweakNoMatch.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+    $groupPanel.Children.Add($script:tweakNoMatch) | Out-Null
     Update-TweakFooterCounts
     Update-TweakStates
 
@@ -516,6 +541,8 @@ function Set-TweaksSubNav {
         $container = $script:tweakGroupPanels[$g].Container
         if ($container) {
             $container.Visibility = if ($Index -eq 0 -or $labels[$Index] -eq $g) { "Visible" } else { "Collapsed" }
+            # One category on its own needs no header: the rail names it
+            $script:tweakGroupPanels[$g].Header.Visibility = if ($Index -eq 0) { "Visible" } else { "Collapsed" }
         }
     }
 
@@ -566,6 +593,7 @@ function Update-TweakFooterCounts {
     (Find "TweakSearchPlaceholder").Visibility = if ($query) { "Collapsed" } else { "Visible" }
     (Find "TweakSearchClear").Visibility = if ($query) { "Visible" } else { "Collapsed" }
 
+    $anyHit = $false
     foreach ($gName in $script:tweakGroupPanels.Keys) {
         $gData   = $script:tweakGroupPanels[$gName]
         $visible = 0
@@ -585,8 +613,11 @@ function Update-TweakFooterCounts {
         # While searching, span every category and hide the ones with no hits
         if ($query) {
             $gData.Container.Visibility = if ($visible -gt 0) { "Visible" } else { "Collapsed" }
+            $gData.Header.Visibility    = "Visible"
         }
+        if ($visible -gt 0) { $anyHit = $true }
     }
+    if ($script:tweakNoMatch) { $script:tweakNoMatch.Visibility = if ($query -and -not $anyHit) { "Visible" } else { "Collapsed" } }
 
     # Clearing the box hands control back to the rail selection
     if (-not $query) {

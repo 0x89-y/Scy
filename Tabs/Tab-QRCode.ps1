@@ -8,8 +8,6 @@ $btnQRSave          = Find "BtnQRSave"
 $btnQRCopy          = Find "BtnQRCopy"
 
 $qrTemplateBox      = Find "QRTemplateBox"
-$qrLevelBox         = Find "QRLevelBox"
-$qrSizeBox          = Find "QRSizeBox"
 $qrQuietZone        = Find "QRQuietZone"
 
 # Data-type panels (one visible at a time)
@@ -59,21 +57,15 @@ function script:ConvertTo-QRColor([string]$hex) {
 }
 
 function script:Get-QRLevel {
-    switch ([int]$qrLevelBox.SelectedIndex) {
-        0 { return "L" }
-        2 { return "Q" }
-        3 { return "H" }
-        default { return "M" }
-    }
+    foreach ($l in @("L", "Q", "H")) { if ((Find "QRLevel_$l").IsChecked) { return $l } }
+    return "M"
 }
 
 # Module pixel size for preview and for the exported file, per size selection.
 function script:Get-QRScale {
-    switch ([int]$qrSizeBox.SelectedIndex) {
-        0 { return @{ Preview = 5; Export = 10 } }
-        2 { return @{ Preview = 8; Export = 30 } }
-        default { return @{ Preview = 6; Export = 20 } }
-    }
+    if ((Find "QRSize_S").IsChecked) { return @{ Preview = 5; Export = 10 } }
+    if ((Find "QRSize_L").IsChecked) { return @{ Preview = 8; Export = 30 } }
+    return @{ Preview = 6; Export = 20 }
 }
 
 # Escape a value for inclusion in a WIFI: payload (\ ; , : " are special).
@@ -118,11 +110,9 @@ function script:Build-QRPayload {
             $ssid = $script:qrc["QRWifiSsid"].Text
             if ([string]::IsNullOrWhiteSpace($ssid)) { return "" }
             $wifiPwd = $script:qrc["QRWifiPassword"].Text
-            $auth = switch ([int]$script:qrc["QRWifiAuth"].SelectedIndex) {
-                1 { "WEP" }
-                2 { "nopass" }
-                default { "WPA" }
-            }
+            $auth = if ($script:qrc["QRWifiAuthWep"].IsChecked) { "WEP" }
+                    elseif ($script:qrc["QRWifiAuthNone"].IsChecked) { "nopass" }
+                    else { "WPA" }
             $hidden = if ($script:qrc["QRWifiHidden"].IsChecked) { "true" } else { "false" }
             $sEsc = script:Format-WifiValue $ssid
             $pEsc = script:Format-WifiValue $wifiPwd
@@ -192,7 +182,7 @@ function script:Build-QRPayload {
 
 # Resolve and cache the data-entry controls referenced by Build-QRPayload.
 $script:qrc = @{}
-foreach ($n in @("QRWifiSsid","QRWifiPassword","QRWifiAuth","QRWifiHidden",
+foreach ($n in @("QRWifiSsid","QRWifiPassword","QRWifiAuthWep","QRWifiAuthNone","QRWifiHidden",
                  "QRVcardName","QRVcardOrg","QRVcardPhone","QRVcardEmail","QRVcardUrl",
                  "QREmailTo","QREmailSubject","QREmailBody",
                  "QRSmsNumber","QRSmsMessage","QRPhoneNumber",
@@ -237,9 +227,13 @@ function Invoke-QRGenerate {
 
     if ([string]::IsNullOrWhiteSpace($payload)) {
         $tb          = [System.Windows.Controls.TextBlock]::new()
-        $tb.Text     = "Fill in the fields above first."
-        $tb.FontSize = 11
-        $tb.Foreground = $window.Resources["MutedText"]
+        $tb.Text     = "Fill in the fields first, then press Generate."
+        $tb.FontSize = 12
+        $tb.TextWrapping  = "Wrap"
+        $tb.TextAlignment = "Center"
+        $tb.MaxWidth = 210
+        $tb.Margin   = [System.Windows.Thickness]::new(0, 24, 0, 24)
+        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
         $tb.HorizontalAlignment = "Center"
         $qrOutputPanel.Children.Add($tb) | Out-Null
         return
@@ -261,7 +255,7 @@ function Invoke-QRGenerate {
         $qrBorder.CornerRadius = [System.Windows.CornerRadius]::new(10)
         $qrBorder.Padding      = [System.Windows.Thickness]::new(8)
         $qrBorder.HorizontalAlignment = "Center"
-        $qrBorder.Margin       = [System.Windows.Thickness]::new(0, 4, 0, 8)
+        $qrBorder.Margin       = [System.Windows.Thickness]::new(0, 0, 0, 10)
 
         $img = New-Object System.Windows.Controls.Image
         $img.Source = $qrImage
@@ -279,14 +273,14 @@ function Invoke-QRGenerate {
         $script:lastQRBg      = $script:qrBg
         $script:lastQRQuiet   = $quiet
 
-        $btnQRSave.IsEnabled = $true
-        $btnQRCopy.IsEnabled = $true
+        $btnQRSave.Visibility = "Visible"
+        $btnQRCopy.Visibility = "Visible"
 
         $byteLen = [System.Text.Encoding]::UTF8.GetByteCount($payload)
         $hint          = New-Object System.Windows.Controls.TextBlock
-        $hint.Text     = "$byteLen bytes • level $level"
-        $hint.FontSize = 11
-        $hint.Foreground = $window.Resources["MutedText"]
+        $hint.Text     = "$byteLen bytes, error correction $level"
+        $hint.FontSize = 12
+        $hint.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
         $hint.HorizontalAlignment = "Center"
         $qrOutputPanel.Children.Add($hint) | Out-Null
 
@@ -302,8 +296,9 @@ function Invoke-QRGenerate {
         if ($contrastWarning) {
             $warn              = New-Object System.Windows.Controls.TextBlock
             $warn.Text         = $contrastWarning
-            $warn.FontSize     = 11
+            $warn.FontSize     = 12
             $warn.TextWrapping = "Wrap"
+            $warn.MaxWidth     = 240
             $warn.TextAlignment = "Center"
             $warn.Margin       = [System.Windows.Thickness]::new(0, 4, 0, 0)
             $warn.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "WarningBrush")
@@ -312,8 +307,9 @@ function Invoke-QRGenerate {
     } catch {
         $tb          = [System.Windows.Controls.TextBlock]::new()
         $tb.Text     = "Error: $_"
-        $tb.FontSize = 11
-        $tb.Foreground = $window.Resources["DangerBrush"]
+        $tb.FontSize = 12
+        $tb.MaxWidth = 240
+        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
         $tb.HorizontalAlignment = "Center"
         $tb.TextWrapping = "Wrap"
         $qrOutputPanel.Children.Add($tb) | Out-Null
@@ -352,7 +348,7 @@ $btnQRCopy.Add_Click({
     try {
         [System.Windows.Clipboard]::SetImage($script:lastQRBitmap)
         $orig = $btnQRCopy.Content
-        $btnQRCopy.Content = "Copied!"
+        $btnQRCopy.Content = [string][char]0xE73E   # check mark, same icon font
         $timer = New-Object System.Windows.Threading.DispatcherTimer
         $timer.Interval = [TimeSpan]::FromSeconds(2)
         $timer.Add_Tick({ $btnQRCopy.Content = $orig; $timer.Stop() }.GetNewClosure())

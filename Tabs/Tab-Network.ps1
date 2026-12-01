@@ -54,12 +54,7 @@ function Build-NetRail {
         $item = $script:netRailItems[$idx]
         if ($item.Group -ne $group) {
             $group = $item.Group
-            $hdr = New-Object System.Windows.Controls.TextBlock
-            $hdr.Text     = $group.ToUpperInvariant()
-            $hdr.FontSize = 11
-            $hdr.Margin   = [System.Windows.Thickness]::new(13, $(if ($i -eq 0) { 6 } else { 16 }), 12, 4)
-            $hdr.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-            $panel.Children.Add($hdr) | Out-Null
+            $panel.Children.Add((New-RailGroupHeader -Text $group -First:($i -eq 0))) | Out-Null
         }
         $panel.Children.Add(
             (New-RailEntry -Label $item.Label `
@@ -768,6 +763,7 @@ $netSpeedUp      = Find "NetSpeedUp"
 $netSpeedUpUnit  = Find "NetSpeedUpUnit"
 $netSpeedPing    = Find "NetSpeedPing"
 $netSpeedDetails = Find "NetSpeedDetails"
+$netSpeedDetailsCard = Find "NetSpeedDetailsCard"
 $script:speedCancel  = [hashtable]::Synchronized(@{ Stop = $false })
 $script:speedRunning = $false
 
@@ -804,8 +800,7 @@ function Format-SpeedMbps {
 function Set-SpeedRunning {
     param([bool]$On)
     $script:speedRunning = $On
-    $btnNetSpeed.Content   = if ($On) { "Stop" } else { "Start" }
-    $btnNetSpeed.Style     = $window.Resources[$(if ($On) { "SecondaryButton" } else { "ActionButton" })]
+    $btnNetSpeed.Content   = if ($On) { "Stop" } else { "Start" }   # stays the primary, like Ping & trace
     $btnNetSpeed.IsEnabled = $true
     $netSpeedServerBox.IsEnabled = -not $On
     if ($On) { Set-BusyStatus "Speed test running..." } else { Set-ReadyStatus }
@@ -824,11 +819,12 @@ function Start-SpeedTest {
     $script:speedCancel.Stop = $false
     Set-SpeedRunning $true
     Set-SpeedStatus "Connecting to $name..."
-    $netSpeedDown.Text = "-"; $netSpeedUp.Text = "-"; $netSpeedPing.Text = "-"
+    $none = [string][char]0x2014
+    $netSpeedDown.Text = $none; $netSpeedUp.Text = $none; $netSpeedPing.Text = $none
     $netSpeedUpUnit.Visibility = "Visible"
     $netSpeedUp.ToolTip = $null
     $netSpeedMetrics.Visibility = "Visible"
-    $netSpeedDetails.Visibility = "Collapsed"
+    $netSpeedDetailsCard.Visibility = "Collapsed"
 
     Start-ScyJob `
         -Variables @{ isCf = $server.Cloudflare; url = $server.Url; streams = $server.Streams; cancel = $script:speedCancel } `
@@ -1031,7 +1027,7 @@ function Complete-SpeedTest {
         }
     }
     $netSpeedDetails.Text = $parts -join "  |  "
-    $netSpeedDetails.Visibility = if ($parts.Count) { "Visible" } else { "Collapsed" }
+    $netSpeedDetailsCard.Visibility = if ($parts.Count) { "Visible" } else { "Collapsed" }
 
     if ($Result.Cancelled) { Set-SpeedStatus "Stopped. Partial results via $where." }
     else { Set-SpeedStatus "Tested via $where." "FgBrush" }
@@ -1057,6 +1053,7 @@ $netNSResultsPanel = Find "NetNSResultsPanel"
 $netNSTypeBox      = Find "NetNSTypeBox"
 $btnNetNSLookup    = Find "BtnNetNSLookup"
 $btnNetNSCopy      = Find "BtnNetNSCopy"
+$netNSCard         = Find "NetNSCard"
 
 # Record type selector; "All" queries the common types
 $script:nsRecordTypes = @("All", "A", "AAAA", "MX", "NS", "CNAME", "TXT", "SOA", "SRV", "PTR")
@@ -1101,47 +1098,49 @@ function Reset-NSView {
     $netNSStatus.Text = $Message
     $netNSStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
     $netNSHeader.Child = $null
-    $netNSHeader.Visibility = "Collapsed"
+    $netNSCard.Visibility = "Collapsed"
     $netNSResultsPanel.Children.Clear()
     $btnNetNSCopy.Visibility = "Collapsed"
 }
 
-# One group per record type: the type in the first column of its first row,
-# groups separated by a hairline
+# One block per record type in the results table: the type in the first column
+# of its first row, a hairline under each block
 function Add-NSTypeGroup {
     param([string]$Type, [object[]]$Rows)
     if (-not $netNSHeader.Child) {
         $labels = @("Type", "Value", "Details", "TTL")
-        $cells = for ($i = 0; $i -lt 4; $i++) { New-NetProbeText $labels[$i] "MutedText" $(if ($i -eq 3) { "Right" } else { "Left" }) -Size 11 }
+        $cells = for ($i = 0; $i -lt 4; $i++) { New-NetProbeText $labels[$i] "MutedText" $(if ($i -eq 3) { "Right" } else { "Left" }) -Size 11.5 }
         $netNSHeader.Child = New-NetProbeRow -Cells $cells -Padding 0 -Widths $script:nsColumns
-        $netNSHeader.Visibility = "Visible"
+        $netNSCard.Visibility = "Visible"
     }
+    $block = New-Object System.Windows.Controls.Border
+    $block.Padding = [System.Windows.Thickness]::new(12, 5, 12, 5)
+    $block.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $block.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
     $group = New-Object System.Windows.Controls.StackPanel
-    if ($netNSResultsPanel.Children.Count -gt 0) {
-        $sep = New-Object System.Windows.Controls.Border
-        $sep.BorderThickness = [System.Windows.Thickness]::new(0, 1, 0, 0)
-        $sep.Margin = [System.Windows.Thickness]::new(0, 4, 0, 4)
-        $sep.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-        $group.Children.Add($sep) | Out-Null
-    }
+    $block.Child = $group
     $script:nsLines += "[$Type]"
     $rows = @($Rows)
     if ($rows.Count -eq 0) {
-        $group.Children.Add((New-NetProbeRow -Widths $script:nsColumns -Cells @(
+        $group.Children.Add((New-NetProbeRow -Padding 2 -Widths $script:nsColumns -Cells @(
             (New-NetProbeText $Type "FgBrush" -Bold), (New-NetProbeText "No records" "MutedText")))) | Out-Null
         $script:nsLines += "  (no records)"
     }
     for ($i = 0; $i -lt $rows.Count; $i++) {
         $row   = $rows[$i]
-        $value = New-NetProbeText $row.Value
+        $err   = [bool]$row.Error
+        $value = if ($err) { New-NetProbeText $row.Value "DangerBrush" } else { New-NetProbeText $row.Value -Mono }
         $value.TextWrapping = "Wrap"           # long TXT records wrap instead of trimming
         $value.TextTrimming = "None"
         $label = if ($i -eq 0) { New-NetProbeText $Type "FgBrush" -Bold } else { $null }
-        $group.Children.Add((New-NetProbeRow -Widths $script:nsColumns -Cells @(
-            $label, $value, (New-NetProbeText $row.Detail "MutedText"), (New-NetProbeText "$($row.Ttl)s" "MutedText" -Align Right)))) | Out-Null
-        $script:nsLines += "  " + ((@($row.Value, $row.Detail, "TTL $($row.Ttl)s") | Where-Object { $_ }) -join "  ")
+        $ttl   = if ($err) { $null } else { New-NetProbeText "$($row.Ttl)s" "MutedText" -Align Right -Mono }
+        $group.Children.Add((New-NetProbeRow -Padding 2 -Widths $script:nsColumns -Cells @(
+            $label, $value, (New-NetProbeText $row.Detail "MutedText"), $ttl))) | Out-Null
+        # Plain loop: a Where-Object pipeline is slow in job callbacks
+        $parts = @(); foreach ($p in @($row.Value, $row.Detail, $(if (-not $err) { "TTL $($row.Ttl)s" }))) { if ($p) { $parts += $p } }
+        $script:nsLines += "  " + ($parts -join "  ")
     }
-    $netNSResultsPanel.Children.Add($group) | Out-Null
+    $netNSResultsPanel.Children.Add($block) | Out-Null
 }
 
 # -- Lookup (background job) --------------------------------------------------
@@ -1190,7 +1189,7 @@ function Invoke-NSLookup {
             switch ($m.Kind) {
                 'type'     { Add-NSTypeGroup $m.Type $m.Rows; $ctx.Total.Value += @($m.Rows).Count }
                 'nxdomain' { Reset-NSView "$($ctx.Domain) doesn't exist (no such domain)." "DangerBrush"; $ctx.Total.Value = -1 }
-                'error'    { Add-NSTypeGroup $m.Type @(@{ Value = "Lookup failed: $($m.Text)"; Detail = ""; Ttl = 0 }) }
+                'error'    { Add-NSTypeGroup $m.Type @(@{ Value = "Lookup failed: $($m.Text)"; Detail = ""; Ttl = 0; Error = $true }) }
             }
         } `
         -OnComplete {
@@ -1352,9 +1351,12 @@ function Show-WifiQRDialog([string]$ssid, [string]$NetworkKey, [string]$authType
 }
 
 # -- Wi-Fi passwords ---------------------------------------------------------
+$netWifiStatus = Find "NetWifiStatus"
+
 $btnNetWifi.Add_Click({
     $netWifiPanel.Children.Clear()
     $btnNetWifi.IsEnabled       = $false
+    Set-NetText $netWifiStatus "Reading saved networks..."
 
     # netsh export + parsing run in a background job; rows are built on completion
     Start-ScyJob `
@@ -1377,6 +1379,7 @@ $btnNetWifi.Add_Click({
                         $isProtected = $key -and [string]$key.protected -eq 'true'
                         $profiles += [PSCustomObject]@{
                             Name      = $xml.WLANProfile.name
+                            Auth      = [string]$xml.WLANProfile.MSM.security.authEncryption.authentication
                             Protected = $isProtected
                             Password  = if ($isProtected) { "(hidden - run Scy as administrator)" }
                                         elseif ($key.keyMaterial) { $key.keyMaterial }
@@ -1404,102 +1407,108 @@ $btnNetWifi.Add_Click({
         } | Out-Null
 })
 
+# Text + colour of a status line or message
+function Set-NetText {
+    param($TextBlock, [string]$Text, [string]$Brush = "MutedText")
+    $TextBlock.Text = $Text
+    $TextBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+}
+
+# A small icon button (Segoe MDL2 glyph) in the CopyButton style
+function New-NetIconButton {
+    param([int]$Glyph, [string]$ToolTip)
+    $b = New-Object System.Windows.Controls.Button
+    $b.Style      = $window.Resources["CopyButton"]
+    $b.Content    = [string][char]$Glyph
+    $b.FontFamily = [System.Windows.Media.FontFamily]::new("Segoe MDL2 Assets")
+    $b.FontSize   = 12
+    $b.ToolTip    = $ToolTip
+    return $b
+}
+
+# A muted (or error) sentence inside a table card
+function New-NetCardMessage {
+    param([string]$Text, [string]$Brush = "MutedText")
+    $tb = New-NetProbeText $Text $Brush
+    $tb.TextWrapping = "Wrap"
+    $tb.TextTrimming = "None"
+    $tb.Margin = [System.Windows.Thickness]::new(12, 10, 12, 10)
+    return $tb
+}
+
+# Wi-Fi authentication from the profile XML -> plain label
+function Get-WifiAuthLabel {
+    param([string]$Auth)
+    switch ($Auth) {
+        "open"     { "Open" }
+        "WPA3SAE"  { "WPA3" }
+        "WPA3"     { "WPA3 Enterprise" }
+        "WPA2PSK"  { "WPA2" }
+        "WPA2"     { "WPA2 Enterprise" }
+        "WPAPSK"   { "WPA" }
+        "WPA"      { "WPA Enterprise" }
+        default    { if ($Auth) { $Auth } else { [string][char]0x2014 } }
+    }
+}
+
 function Show-WifiProfiles {
     param([object[]]$Profiles, $ErrorRecord)
-    $profiles = @($Profiles | Where-Object { $_ })
+    # Plain loop: a Where-Object pipeline is slow in job callbacks
+    $profiles = @(); foreach ($p in @($Profiles)) { if ($p) { $profiles += $p } }
     try {
         if ($ErrorRecord) { throw $ErrorRecord }
 
         if (-not $profiles) {
-            $tb          = [System.Windows.Controls.TextBlock]::new()
-            $tb.Text     = "No saved Wi-Fi profiles found (or Wi-Fi adapter not present)."
-            $tb.FontSize = 12
-            $tb.SetResourceReference(
-                [System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-            $netWifiPanel.Children.Add($tb) | Out-Null
+            $netWifiPanel.Children.Add((New-NetCardMessage "No saved Wi-Fi networks (or no Wi-Fi adapter).")) | Out-Null
+            Set-NetText $netWifiStatus "No saved networks."
         } else {
-            $alt = $false
+            $hidden = 0
             foreach ($prof in $profiles) {
-                $name     = $prof.Name
-                $password = $prof.Password
-                $authType = $prof.AuthType
+                if ($prof.Protected) { $hidden++ }
+                $readable = -not $prof.Protected -and $prof.Password -ne "(open / no password)"
 
-                $border              = [System.Windows.Controls.Border]::new()
-                $border.Background   = [System.Windows.Media.Brushes]::Transparent
-                $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-                $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-                $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-                $border.Padding      = [System.Windows.Thickness]::new(4, 9, 4, 9)
-                $border.Margin       = [System.Windows.Thickness]::new(0)
-
-                $grid = [System.Windows.Controls.Grid]::new()
-                $c0   = [System.Windows.Controls.ColumnDefinition]::new()
-                $c0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-                $c1   = [System.Windows.Controls.ColumnDefinition]::new()
-                $c1.Width = [System.Windows.GridLength]::Auto
-                $c2   = [System.Windows.Controls.ColumnDefinition]::new()
-                $c2.Width = [System.Windows.GridLength]::Auto
-                $grid.ColumnDefinitions.Add($c0)
-                $grid.ColumnDefinitions.Add($c1)
-                $grid.ColumnDefinitions.Add($c2)
-
-                $nameBlock            = [System.Windows.Controls.TextBlock]::new()
-                $nameBlock.Text       = $name
-                $nameBlock.FontSize   = 12
-                $nameBlock.FontWeight = [System.Windows.FontWeights]::SemiBold
-                $nameBlock.VerticalAlignment = "Center"
-                $nameBlock.SetResourceReference(
-                    [System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-                [System.Windows.Controls.Grid]::SetColumn($nameBlock, 0)
-
-                $pwBlock                     = [System.Windows.Controls.TextBlock]::new()
-                $pwBlock.Text                = $password
-                $pwBlock.FontSize            = 12
-                $pwBlock.FontFamily          = [System.Windows.Media.FontFamily]::new("IBM Plex Mono, Cascadia Mono, Consolas")
-                $pwBlock.HorizontalAlignment = "Right"
-                $pwBlock.VerticalAlignment   = "Center"
-                $pwBlock.SetResourceReference(
-                    [System.Windows.Controls.TextBlock]::ForegroundProperty,
-                    $(if ($prof.Protected) { "MutedText" } else { "AccentBrush" }))
-                [System.Windows.Controls.Grid]::SetColumn($pwBlock, 1)
-
-                # QR code button
-                $qrBtn            = [System.Windows.Controls.Button]::new()
-                $qrBtn.Content    = "QR"
-                $qrBtn.Style      = $window.Resources["SecondaryButton"]
-                $qrBtn.Padding    = [System.Windows.Thickness]::new(8, 3, 8, 3)
-                $qrBtn.Margin     = [System.Windows.Thickness]::new(8, 0, 0, 0)
-                $qrBtn.FontSize   = 11
-                $qrBtn.Cursor     = [System.Windows.Input.Cursors]::Hand
-                $qrBtn.VerticalAlignment = "Center"
+                $copyBtn = New-NetIconButton 0xE8C8 "Copy password"
+                $qrBtn   = New-NetIconButton 0xED14 "Show a QR code to join from a phone"
+                $qrBtn.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
                 if ($prof.Protected) {
-                    $qrBtn.IsEnabled = $false
-                    $qrBtn.ToolTip   = "Run Scy as administrator to read this password"
+                    $copyBtn.IsEnabled = $false; $qrBtn.IsEnabled = $false
+                    $qrBtn.ToolTip = "Run Scy as administrator to read this password"
+                } elseif (-not $readable) {
+                    $copyBtn.IsEnabled = $false
                 }
-                [System.Windows.Controls.Grid]::SetColumn($qrBtn, 2)
+                $copyBtn.Opacity = if ($copyBtn.IsEnabled) { 1 } else { 0.35 }
+                $qrBtn.Opacity   = if ($qrBtn.IsEnabled)   { 1 } else { 0.35 }
 
-                $capturedName     = $name
-                $capturedPassword = $password
-                $capturedAuth     = $authType
+                $capturedName     = $prof.Name
+                $capturedPassword = $prof.Password
+                $capturedAuth     = $prof.AuthType
                 $qrBtn.Add_Click({
                     Show-WifiQRDialog $capturedName $capturedPassword $capturedAuth
                 }.GetNewClosure())
+                $copyBtn.Add_Click({ Invoke-CopyAllFlash -Button $this -Text $capturedPassword }.GetNewClosure())
 
-                $grid.Children.Add($nameBlock) | Out-Null
-                $grid.Children.Add($pwBlock)   | Out-Null
-                $grid.Children.Add($qrBtn)     | Out-Null
-                $border.Child = $grid
-                $netWifiPanel.Children.Add($border) | Out-Null
+                $actions = New-Object System.Windows.Controls.StackPanel
+                $actions.Orientation = "Horizontal"
+                $actions.HorizontalAlignment = "Right"
+                $actions.Children.Add($copyBtn) | Out-Null
+                $actions.Children.Add($qrBtn)   | Out-Null
 
-                $alt = -not $alt
+                $pw = if ($readable) { New-NetProbeText $prof.Password -Mono } else { New-NetProbeText $prof.Password "MutedText" }
+                $row = New-Object System.Windows.Controls.Border
+                $row.Padding = [System.Windows.Thickness]::new(12, 7, 12, 7)
+                $row.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+                $row.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+                $row.Child = New-NetProbeRow -Padding 0 -Widths @("*", 120, "*", 64) -Cells @(
+                    (New-NetProbeText $prof.Name), (New-NetProbeText (Get-WifiAuthLabel $prof.Auth) "MutedText"), $pw, $actions)
+                $netWifiPanel.Children.Add($row) | Out-Null
             }
+            $n = $profiles.Count
+            Set-NetText $netWifiStatus ("$n saved " + $(if ($n -eq 1) { "network" } else { "networks" }) +
+                $(if ($hidden) { ". Run Scy as administrator to see the hidden passwords." } else { "." }))
         }
     } catch {
-        $tb            = [System.Windows.Controls.TextBlock]::new()
-        $tb.Text       = "Error: $_"
-        $tb.FontSize   = 12
-        $tb.Foreground = $window.Resources["DangerBrush"]
-        $netWifiPanel.Children.Add($tb) | Out-Null
+        $netWifiPanel.Children.Add((New-NetCardMessage "Couldn't read the saved networks: $_" "DangerBrush")) | Out-Null
+        Set-NetText $netWifiStatus "Failed." "DangerBrush"
     }
 
     $footerStatus.Text          = "Ready"
@@ -1507,19 +1516,29 @@ function Show-WifiProfiles {
 
 # -- DNS Switcher ---------------------------------------------------------------
 $dnsAdapterBox          = Find "DnsAdapterBox"
-$dnsCurrentDisplay      = Find "DnsCurrentDisplay"
+$dnsCurIPv4             = Find "DnsCurIPv4"
+$dnsCurIPv6             = Find "DnsCurIPv6"
+$dnsCurDoH              = Find "DnsCurDoH"
 $dnsStatusText          = Find "DnsStatusText"
 $dnsPrimaryBox          = Find "DnsPrimaryBox"
 $dnsSecondaryBox        = Find "DnsSecondaryBox"
 $dnsPrimaryPlaceholder  = Find "DnsPrimaryPlaceholder"
 $dnsSecondaryPlaceholder = Find "DnsSecondaryPlaceholder"
 $btnDnsRefreshAdapters  = Find "BtnDnsRefreshAdapters"
-$btnDnsApplyCustom      = Find "BtnDnsApplyCustom"
-$btnDnsCloudflare       = Find "BtnDnsCloudflare"
-$btnDnsGoogle           = Find "BtnDnsGoogle"
-$btnDnsQuad9            = Find "BtnDnsQuad9"
-$btnDnsOpenDNS          = Find "BtnDnsOpenDNS"
+$btnDnsApplyCustom      = Find "BtnDnsApplyCustom"   # Apply: the selected preset or the custom servers
 $btnDnsDHCP             = Find "BtnDnsDHCP"
+$dnsPresetCustom        = Find "DnsPresetCustom"
+
+# Preset rows (radio + "In use" pill), in display order
+$script:dnsPresets = foreach ($n in "Cloudflare", "Google", "Quad9", "OpenDNS") {
+    @{ Name = $n; Radio = (Find "DnsPreset$n"); Pill = (Find "DnsPresetCur$n") }
+}
+
+function Set-DnsStatus {
+    param([string]$Text, [string]$Brush = "MutedText")
+    $dnsStatusText.Text = $Text
+    $dnsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+}
 $dnsDoHCheckbox         = Find "DnsDoHCheckbox"
 $dnsDoHStatus           = Find "DnsDoHStatus"
 $dnsDoHUnsupportedBanner = Find "DnsDoHUnsupportedBanner"
@@ -1533,20 +1552,19 @@ function Initialize-DnsDohStatus {
     try {
         $null = Get-Command Set-DnsClientDohServerAddress -ErrorAction Stop
         $script:dohSupported = $true
-        $dnsDoHStatus.Text       = "Supported"
-        $dnsDoHStatus.Foreground = $window.Resources["SuccessBrush"]
+        $dnsDoHStatus.Text   = ""
     } catch {
         $dnsDoHCheckbox.IsEnabled = $false
         $dnsDoHUnsupportedBanner.Visibility = "Visible"
-        $dnsDoHStatus.Text       = "Not available"
-        $dnsDoHStatus.Foreground = $window.Resources["MutedText"]
+        $dnsDoHStatus.Text   = "Not available"
     }
 }
 
 # Placeholder toggle helpers
-$dnsPrimaryBox.Add_GotFocus({   $dnsPrimaryPlaceholder.Visibility   = "Collapsed" })
+# Typing a custom server picks the Custom row
+$dnsPrimaryBox.Add_GotFocus({   $dnsPrimaryPlaceholder.Visibility   = "Collapsed"; $dnsPresetCustom.IsChecked = $true })
 $dnsPrimaryBox.Add_LostFocus({  if ($dnsPrimaryBox.Text -eq "")   { $dnsPrimaryPlaceholder.Visibility   = "Visible" } })
-$dnsSecondaryBox.Add_GotFocus({ $dnsSecondaryPlaceholder.Visibility = "Collapsed" })
+$dnsSecondaryBox.Add_GotFocus({ $dnsSecondaryPlaceholder.Visibility = "Collapsed"; $dnsPresetCustom.IsChecked = $true })
 $dnsSecondaryBox.Add_LostFocus({ if ($dnsSecondaryBox.Text -eq "") { $dnsSecondaryPlaceholder.Visibility = "Visible" } })
 
 # DNS profiles: Name -> @{ Primary; Secondary; DohTemplate }
@@ -1678,10 +1696,38 @@ function Get-DnsJobFunctions {
             ForEach-Object { "function $_ {$((Get-Item "function:$_").Definition)}" }) -join "`n"
 }
 
+# Get-CurrentDnsForAdapter's text ("1.1.1.1, 2606:4700:4700::1111  [DoH]",
+# "DHCP (Automatic)", "Unknown") -> Kind (Static/Dhcp/Unknown), V4, V6, DoH (unit-tested)
+function Split-DnsDisplay {
+    param([string]$Display)
+    $r = @{ Kind = "Static"; V4 = @(); V6 = @(); DoH = $false }
+    if (-not $Display -or $Display -eq "Unknown") { $r.Kind = "Unknown"; return $r }
+    if ($Display -like "DHCP*") { $r.Kind = "Dhcp"; return $r }
+    if ($Display -match '\s*\[DoH\]$') { $r.DoH = $true; $Display = $Display -replace '\s*\[DoH\]$', '' }
+    foreach ($a in ($Display -split ',')) {
+        $a = $a.Trim()
+        if (-not $a) { continue }
+        if ($a.Contains(':')) { $r.V6 += $a } else { $r.V4 += $a }
+    }
+    return $r
+}
+
+# The "current DNS" strip: IPv4, IPv6 and a DoH pill
 function Show-DnsCurrent {
     param([string]$Alias, [string]$Display)
     if ([string]$dnsAdapterBox.SelectedItem -ne $Alias) { return }   # adapter changed meanwhile
-    $dnsCurrentDisplay.Text = $Display
+    $d    = Split-DnsDisplay $Display
+    $none = [string][char]0x2014
+    switch ($d.Kind) {
+        "Unknown" { $dnsCurIPv4.Text = $none; $dnsCurIPv6.Text = $none; Set-NetText $dnsCurDoH $none }
+        "Dhcp"    { $dnsCurIPv4.Text = "Automatic"; $dnsCurIPv6.Text = "Automatic"; Set-NetText $dnsCurDoH "Off" }
+        default {
+            $dnsCurIPv4.Text = if ($d.V4.Count) { $d.V4 -join "`n" } else { "None" }
+            $dnsCurIPv6.Text = if ($d.V6.Count) { $d.V6 -join "`n" } else { "None" }
+            if ($d.DoH) { Set-NetText $dnsCurDoH "On" "SuccessBrush" } else { Set-NetText $dnsCurDoH "Off" }
+        }
+    }
+    if (-not $script:dohSupported -and $d.Kind -ne "Unknown") { Set-NetText $dnsCurDoH "Not available" }
     Update-DnsActiveProfile -CurrentDisplay $Display
 }
 
@@ -1702,39 +1748,12 @@ function Update-DnsCurrentDisplay {
         } | Out-Null
 }
 
-# Map of profile-button → primary IP; "DHCP" matches the automatic state.
-$script:dnsProfileButtons = $null
-function Get-DnsProfileButtonMap {
-    if ($null -eq $script:dnsProfileButtons) {
-        $script:dnsProfileButtons = @(
-            @{ Button = $btnDnsCloudflare; Primary = "1.1.1.1"        }
-            @{ Button = $btnDnsGoogle;     Primary = "8.8.8.8"        }
-            @{ Button = $btnDnsQuad9;      Primary = "9.9.9.9"        }
-            @{ Button = $btnDnsOpenDNS;    Primary = "208.67.222.222" }
-            @{ Button = $btnDnsDHCP;       Primary = "DHCP"           }
-        )
-    }
-    return $script:dnsProfileButtons
-}
-
+# "In use" pill on the preset whose primary IPv4 server is the adapter's first one
 function Update-DnsActiveProfile {
     param([string]$CurrentDisplay)
-
-    # Pull the leading IP token (strip "  [DoH]" suffix and any extra DNS server)
-    $first = $CurrentDisplay
-    if ($first) { $first = ($first -split ',')[0].Trim() }
-    if ($first -match '\s\[DoH\]$') { $first = $first -replace '\s+\[DoH\]$', '' }
-    $isDhcp = ($CurrentDisplay -like "DHCP*")
-
-    foreach ($entry in (Get-DnsProfileButtonMap)) {
-        $isActive = if ($entry.Primary -eq "DHCP") { $isDhcp } else { ($first -eq $entry.Primary) }
-        if ($isActive) {
-            $entry.Button.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, "AccentBrush")
-            $entry.Button.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty,  "AccentBrush")
-        } else {
-            $entry.Button.SetResourceReference([System.Windows.Controls.Control]::BorderBrushProperty, "BorderBrush")
-            $entry.Button.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty,  "SubTextBrush")
-        }
+    $first = @((Split-DnsDisplay $CurrentDisplay).V4)[0]
+    foreach ($p in $script:dnsPresets) {
+        $p.Pill.Visibility = if ($first -and $first -eq $script:dnsProfiles[$p.Name].Primary) { "Visible" } else { "Collapsed" }
     }
 }
 
@@ -1742,12 +1761,11 @@ function Update-DnsActiveProfile {
 # dialog; anything else is shown in the status line.
 function Show-DnsError {
     param($ErrorRecord)
-    $dnsStatusText.Foreground = $window.Resources["DangerBrush"]
     if (Test-ScyAccessDenied $ErrorRecord) {
-        $dnsStatusText.Text = "Not changed - administrator rights required"
+        Set-DnsStatus "Not changed - administrator rights required" "DangerBrush"
         Show-AdminRequiredError "Changing DNS servers"
     } else {
-        $dnsStatusText.Text = "Error: $ErrorRecord"
+        Set-DnsStatus "Error: $ErrorRecord" "DangerBrush"
         Write-ScyLog "DNS change failed: $ErrorRecord" "ERROR"
     }
 }
@@ -1758,10 +1776,10 @@ function Start-DnsChange {
     param([string]$AdapterName, [string[]]$Addresses = @(), [string]$DohTemplate, [string]$Label)
     if ($script:dnsBusy -or -not $AdapterName) { return }
     $script:dnsBusy = $true
+    $btnDnsApplyCustom.IsEnabled = $false; $btnDnsDHCP.IsEnabled = $false
     $useDoH  = [bool]$dnsDoHCheckbox.IsChecked -and $script:dohSupported
     $isReset = @($Addresses).Count -eq 0
-    $dnsStatusText.Text = if ($isReset) { "Resetting..." } elseif ($useDoH -and $DohTemplate) { "Applying with DoH..." } else { "Applying..." }
-    $dnsStatusText.Foreground = $window.Resources["WarningBrush"]
+    Set-DnsStatus $(if ($isReset) { "Resetting..." } elseif ($useDoH -and $DohTemplate) { "Applying with DoH..." } else { "Applying..." })
 
     Start-ScyJob `
         -Variables @{ alias = $AdapterName; addresses = @($Addresses); template = $DohTemplate; useDoH = $useDoH
@@ -1792,13 +1810,14 @@ function Start-DnsChange {
         -OnComplete {
             param($r, $err, $ctx)
             $script:dnsBusy = $false
+            $btnDnsApplyCustom.IsEnabled = $true; $btnDnsDHCP.IsEnabled = $true
             if ($err) { Show-DnsError $err; return }
             $warn = ($ctx.WantDoH -and -not $r.DohOk) -or $ctx.NoTemplate
-            $dnsStatusText.Text = if ($ctx.Reset)       { "Reset to DHCP" }
-                                  elseif ($ctx.WantDoH) { if ($r.DohOk) { "Applied with DoH" } else { "Applied - DoH could not be turned on" } }
-                                  elseif ($ctx.NoTemplate) { "Applied - DoH unavailable for custom servers" }
-                                  else { "Applied" }
-            $dnsStatusText.Foreground = $window.Resources[$(if ($warn) { "WarningBrush" } else { "SuccessBrush" })]
+            $text = if ($ctx.Reset)       { "Reset to automatic (DHCP)." }
+                    elseif ($ctx.WantDoH) { if ($r.DohOk) { "Applied with DNS over HTTPS." } else { "Applied, but DNS over HTTPS could not be turned on." } }
+                    elseif ($ctx.NoTemplate) { "Applied. DNS over HTTPS isn't available for custom servers." }
+                    else { "Applied." }
+            Set-DnsStatus $text $(if ($warn) { "WarningBrush" } else { "SuccessBrush" })
             Show-DnsCurrent $ctx.Alias $r.Display
             if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
                 $title = if ($ctx.Reset) { "DNS reset to DHCP" } else { "DNS set to $($ctx.Label)" }
@@ -1816,41 +1835,30 @@ $dnsAdapterBox.Add_SelectionChanged({ Update-DnsCurrentDisplay })
 # Refresh button
 $btnDnsRefreshAdapters.Add_Click({
     Update-DnsAdapterList
-    $dnsStatusText.Text       = "Refreshed"
-    $dnsStatusText.Foreground = $window.Resources["SuccessBrush"]
+    Set-DnsStatus "Adapter list refreshed."
 })
 
-# Preset profile buttons
 function Set-DnsProfile {
     param([string]$Name)
     $p = $script:dnsProfiles[$Name]
     Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Addresses (@($p.Primary, $p.Secondary) + $p.IPv6) -DohTemplate $p.DohTemplate -Label $Name
 }
-$btnDnsCloudflare.Add_Click({ Set-DnsProfile "Cloudflare" })
-$btnDnsGoogle.Add_Click({     Set-DnsProfile "Google" })
-$btnDnsQuad9.Add_Click({      Set-DnsProfile "Quad9" })
-$btnDnsOpenDNS.Add_Click({    Set-DnsProfile "OpenDNS" })
-$btnDnsDHCP.Add_Click({       Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Label "DHCP" })
+$btnDnsDHCP.Add_Click({ Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Label "DHCP" })
 
-# Custom DNS apply
+# Apply: the selected preset, or the custom servers
 $btnDnsApplyCustom.Add_Click({
-    if (-not $dnsAdapterBox.SelectedItem) { return }
+    if (-not $dnsAdapterBox.SelectedItem) { Set-DnsStatus "Pick an adapter first." "WarningBrush"; return }
+    if (-not $dnsPresetCustom.IsChecked) {
+        foreach ($p in $script:dnsPresets) { if ($p.Radio.IsChecked) { Set-DnsProfile $p.Name; return } }
+        return
+    }
     $primary = $dnsPrimaryBox.Text.Trim()
-    if ($primary -eq "") {
-        $dnsStatusText.Text       = "Enter a primary DNS"
-        $dnsStatusText.Foreground = $window.Resources["WarningBrush"]
-        return
-    }
+    if ($primary -eq "") { Set-DnsStatus "Enter a primary server." "WarningBrush"; return }
     # IPv4 (octets 0-255) or IPv6
-    if (-not (Test-DnsServerAddress $primary)) {
-        $dnsStatusText.Text       = "Invalid primary IP"
-        $dnsStatusText.Foreground = $window.Resources["DangerBrush"]
-        return
-    }
+    if (-not (Test-DnsServerAddress $primary)) { Set-DnsStatus "The primary server isn't a valid IP address." "DangerBrush"; return }
     $secondary = $dnsSecondaryBox.Text.Trim()
     if ($secondary -ne "" -and -not (Test-DnsServerAddress $secondary)) {
-        $dnsStatusText.Text       = "Invalid secondary IP"
-        $dnsStatusText.Foreground = $window.Resources["DangerBrush"]
+        Set-DnsStatus "The secondary server isn't a valid IP address." "DangerBrush"
         return
     }
     Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Addresses @(@($primary, $secondary) | Where-Object { $_ }) -Label "custom servers"

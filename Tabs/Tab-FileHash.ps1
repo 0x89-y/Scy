@@ -17,6 +17,16 @@ $hashVerifyResult     = Find "HashVerifyResult"
 $hashVerifyText       = Find "HashVerifyText"
 $hashCompareResult    = Find "HashCompareResult"
 $hashCompareText      = Find "HashCompareText"
+$hashVerifyDetail     = Find "HashVerifyDetail"
+$hashCompareDetail    = Find "HashCompareDetail"
+
+# Status pill text (Success/Danger) plus a muted detail next to it
+function Set-HashPill {
+    param($Text, $Detail, [string]$Label, [string]$Message, [string]$Brush)
+    $Text.Text = $Label
+    $Text.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    $Detail.Text = $Message
+}
 
 # ── Placeholder behavior ────────────────────────────────────────
 $hashFileBox.Add_GotFocus({  $hashFilePlaceholder.Visibility = "Collapsed" })
@@ -153,6 +163,21 @@ $btnHashBrowse.Add_Click({
     }
 })
 
+# ── Hash button (the page's primary action) ─────────────────────
+(Find "BtnHashRun").Add_Click({
+    $path = $hashFileBox.Text.Trim().Trim('"')
+    if ($path) { Invoke-FileHash $path } else { $hashStatus.Text = "Pick a file first: drop it on the box, paste a path or browse." }
+})
+
+# ── Copy one hash ───────────────────────────────────────────────
+foreach ($n in @("BtnHashCopyMD5", "BtnHashCopySHA1", "BtnHashCopySHA256")) {
+    (Find $n).Add_Click({
+        param($s, $e)
+        $v = (Find ([string]$s.Tag)).Text
+        if ($v) { [System.Windows.Clipboard]::SetText($v); $hashStatus.Text = "Copied to clipboard" }
+    })
+}
+
 # ── Hash on Enter key ───────────────────────────────────────────
 $hashFileBox.Add_KeyDown({
     param($s, $e)
@@ -205,15 +230,9 @@ function Test-ExpectedHash {
     }
 
     if ($match) {
-        $hashVerifyText.Text = "Match  -  $matchAlgo hash matches the expected value"
-        $hashVerifyText.Foreground = $window.Resources["SuccessBrush"]
-        $hashVerifyResult.Background = [System.Windows.Media.SolidColorBrush]::new(
-            [System.Windows.Media.Color]::FromArgb(30, 0, 184, 148))
+        Set-HashPill $hashVerifyText $hashVerifyDetail "OK" "The $matchAlgo hash matches the expected value." "SuccessBrush"
     } else {
-        $hashVerifyText.Text = "Mismatch  -  No computed hash matches the expected value"
-        $hashVerifyText.Foreground = $window.Resources["DangerBrush"]
-        $hashVerifyResult.Background = [System.Windows.Media.SolidColorBrush]::new(
-            [System.Windows.Media.Color]::FromArgb(30, 225, 112, 85))
+        Set-HashPill $hashVerifyText $hashVerifyDetail "Mismatch" "None of the hashes match the expected value." "DangerBrush"
     }
     $hashVerifyResult.Visibility = "Visible"
 }
@@ -244,7 +263,7 @@ function Compare-WithSecondFile {
     $hashStatus.Text = "Computing hash for second file..."
     Start-ScyJob `
         -Variables @{ path = $dialog.FileName } `
-        -Context   @{ First = $firstSHA256 } `
+        -Context   @{ First = $firstSHA256; Name = [System.IO.Path]::GetFileName($dialog.FileName) } `
         -Work {
             param($emit)
             return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
@@ -252,27 +271,22 @@ function Compare-WithSecondFile {
         -OnComplete {
             param($secondSHA256, $err, $ctx)
             $script:hashBusy = $false
-            Show-HashComparison -First $ctx.First -Second $secondSHA256 -ErrorRecord $err
+            Show-HashComparison -First $ctx.First -Second $secondSHA256 -ErrorRecord $err -Name $ctx.Name
         } | Out-Null
 }
 
 function Show-HashComparison {
-    param([string]$First, [string]$Second, $ErrorRecord)
+    param([string]$First, [string]$Second, $ErrorRecord, [string]$Name)
     $firstSHA256 = $First; $secondSHA256 = $Second
     try {
         if ($ErrorRecord) { throw $ErrorRecord }
 
         if ($firstSHA256 -eq $secondSHA256) {
-            $hashCompareText.Text = "Identical  -  Both files have the same SHA256 hash"
-            $hashCompareText.Foreground = $window.Resources["SuccessBrush"]
-            $hashCompareResult.Background = [System.Windows.Media.SolidColorBrush]::new(
-                [System.Windows.Media.Color]::FromArgb(30, 0, 184, 148))
+            Set-HashPill $hashCompareText $hashCompareDetail "Identical" "$Name has the same SHA-256 hash." "SuccessBrush"
         } else {
-            $hashCompareText.Text = "Different  -  Files have different SHA256 hashes"
-            $hashCompareText.Foreground = $window.Resources["DangerBrush"]
-            $hashCompareResult.Background = [System.Windows.Media.SolidColorBrush]::new(
-                [System.Windows.Media.Color]::FromArgb(30, 225, 112, 85))
+            Set-HashPill $hashCompareText $hashCompareDetail "Different" "$Name has a different SHA-256 hash." "DangerBrush"
         }
+
         $hashCompareResult.Visibility = "Visible"
         $hashStatus.Text = ""
     } catch {

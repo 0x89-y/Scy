@@ -11,13 +11,164 @@ $script:systemSections   = @($systemSectionInfo, $systemSectionCleanup, $systemS
 $script:systemNavLabels  = @("Info", "Cleanup", "Battery", "BIOS/UEFI", "SFC/DISM")
 
 # Info blocks. Selecting one only shows it - it never gathers. The data comes
-# from Populate-SysInfo, an async job started by each block's refresh button.
+# from Populate-SysInfo, an async job started by each block's Load/refresh button.
+# Body = the card's StackPanel, Icons = the refresh + copy icons (shown once loaded).
 $script:sysInfoBlocks = @(
-    @{ Label = "Operating system"; Block = "SysInfo_OS"       }
-    @{ Label = "Hardware";         Block = "SysInfo_Hardware" }
-    @{ Label = "Drives";           Block = "SysInfo_Drives"   }
-    @{ Label = "Network adapters"; Block = "SysInfo_Network"  }
+    @{ Label = "Operating system"; Block = "SysInfo_OS";       Body = "SysInfoBody_OS";       Icons = "SysInfoIcons_OS"       }
+    @{ Label = "Hardware";         Block = "SysInfo_Hardware"; Body = "SysInfoBody_Hardware"; Icons = "SysInfoIcons_Hardware" }
+    @{ Label = "Drives";           Block = "SysInfo_Drives";   Body = "SysInfoBody_Drives";   Icons = "SysInfoIcons_Drives"   }
+    @{ Label = "Network adapters"; Block = "SysInfo_Network";  Body = "SysInfoBody_Network";  Icons = "SysInfoIcons_Network"  }
 )
+
+# ── Shared System-page builders ───────────────────────────────────
+# Used by Info, Battery, Firmware, Cleanup and SFC/DISM (all load after this
+# file). Every brush is a resource reference so theme switches carry through.
+function New-SysText {
+    param([string]$Text, [string]$Brush = "FgBrush", [double]$Size = 12, [switch]$Mono, [switch]$Bold, [switch]$Wrap)
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.VerticalAlignment = "Center"
+    if ($Wrap) { $tb.TextWrapping = "Wrap" } else { $tb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis }
+    if ($Bold) { $tb.FontWeight = [System.Windows.FontWeights]::SemiBold }
+    if ($Mono) { $tb.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont") }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+# Sets a status line / stat value and its colour in one go
+function Set-SysText {
+    param($Target, [string]$Text, [string]$Brush = "MutedText")
+    $Target.Text = $Text
+    $Target.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+}
+
+# Label/value row in a card: muted label, value right-aligned, hairline under it.
+# Tag holds the row as one text line for the copy buttons.
+function New-SysRow {
+    param([string]$Label, [string]$Value, [string]$Brush = "FgBrush", [switch]$Mono)
+    if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "(none)" }
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(14, 8, 14, 8)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $b.Tag = "{0,-14} {1}" -f $Label, $Value
+    $g = New-Object System.Windows.Controls.Grid
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $g.ColumnDefinitions.Add($c0); $g.ColumnDefinitions.Add($c1)
+    $lbl = New-SysText $Label "MutedText"
+    $lbl.MinWidth = 110
+    $lbl.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
+    $val = New-SysText $Value $Brush -Mono:$Mono -Wrap
+    $val.HorizontalAlignment = "Right"
+    $val.TextAlignment = "Right"
+    [System.Windows.Controls.Grid]::SetColumn($val, 1)
+    $g.Children.Add($lbl) | Out-Null; $g.Children.Add($val) | Out-Null
+    $b.Child = $g
+    return $b
+}
+
+# Table row (header rows too): one cell per column, hairline under it.
+# $Widths: a number (pixels) or "*" per column.
+function New-SysTableRow {
+    param([object[]]$Cells, [object[]]$Widths)
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(14, 7, 14, 7)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $g = New-Object System.Windows.Controls.Grid
+    for ($i = 0; $i -lt $Widths.Count; $i++) {
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        $cd.Width = if ($Widths[$i] -eq "*") { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::new([double]$Widths[$i]) }
+        $g.ColumnDefinitions.Add($cd)
+        if ($i -lt $Cells.Count -and $Cells[$i]) {
+            if ($i -gt 0) { $Cells[$i].Margin = [System.Windows.Thickness]::new(8, 0, 0, 0) }
+            [System.Windows.Controls.Grid]::SetColumn($Cells[$i], $i)
+            $g.Children.Add($Cells[$i]) | Out-Null
+        }
+    }
+    $b.Child = $g
+    return $b
+}
+
+# Status pill: rounded, InputBg fill, SemiBold 11 text in a status colour
+function New-SysPill {
+    param([string]$Text, [string]$Brush)
+    $b = New-Object System.Windows.Controls.Border
+    $b.CornerRadius = [System.Windows.CornerRadius]::new(10)
+    $b.Padding = [System.Windows.Thickness]::new(7, 1, 7, 1)
+    $b.HorizontalAlignment = "Left"
+    $b.VerticalAlignment = "Center"
+    $b.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "InputBgBrush")
+    $b.Child = New-SysText $Text $Brush -Size 11 -Bold
+    return $b
+}
+
+# Replaces a card body with one sentence (empty, loading or error state)
+function Set-SysPanelMessage {
+    param($Panel, [string]$Text, [string]$Brush = "MutedText")
+    $Panel.Children.Clear()
+    $tb = New-SysText $Text $Brush -Wrap
+    $tb.Margin = [System.Windows.Thickness]::new(14, 12, 14, 12)
+    $Panel.Children.Add($tb) | Out-Null
+}
+
+# The card's own border closes the list, so the last row drops its hairline
+function Close-SysRows {
+    param($Panel)
+    $n = $Panel.Children.Count
+    if ($n -gt 0 -and $Panel.Children[$n - 1] -is [System.Windows.Controls.Border]) {
+        $Panel.Children[$n - 1].BorderThickness = [System.Windows.Thickness]::new(0)
+    }
+}
+
+# A drive: letter, free-space text over a usage bar, and its SMART health pill
+function New-SysDriveRow {
+    param($Drive)
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $b.Tag = "{0,-6} {1}  (SMART: {2})" -f $Drive.Name, $Drive.Label, $Drive.SmartStatus
+
+    $g = New-Object System.Windows.Controls.Grid
+    foreach ($w in @(56, -1, 0)) {
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        $cd.Width = switch ($w) { -1 { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } 0 { [System.Windows.GridLength]::Auto } default { [System.Windows.GridLength]::new($w) } }
+        $g.ColumnDefinitions.Add($cd)
+    }
+    $name = New-SysText $Drive.Name -Mono -Bold
+
+    $mid = New-Object System.Windows.Controls.StackPanel
+    [System.Windows.Controls.Grid]::SetColumn($mid, 1)
+    $mid.Children.Add((New-SysText $Drive.Label $Drive.ColorKey -Mono)) | Out-Null
+    $bar = New-Object System.Windows.Controls.Grid
+    $bar.Height = 4
+    $bar.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    $used = [math]::Max(0.0, [math]::Min(1.0, [double]$Drive.Used))
+    $cu = New-Object System.Windows.Controls.ColumnDefinition; $cu.Width = [System.Windows.GridLength]::new($used, [System.Windows.GridUnitType]::Star)
+    $cf = New-Object System.Windows.Controls.ColumnDefinition; $cf.Width = [System.Windows.GridLength]::new(1.0 - $used, [System.Windows.GridUnitType]::Star)
+    $bar.ColumnDefinitions.Add($cu); $bar.ColumnDefinitions.Add($cf)
+    $track = New-Object System.Windows.Controls.Border
+    $track.CornerRadius = [System.Windows.CornerRadius]::new(2)
+    $track.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "Surface2Brush")
+    [System.Windows.Controls.Grid]::SetColumnSpan($track, 2)
+    $fill = New-Object System.Windows.Controls.Border
+    $fill.CornerRadius = [System.Windows.CornerRadius]::new(2)
+    $fill.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $(if ($Drive.ColorKey -eq "FgBrush") { "AccentBrush" } else { $Drive.ColorKey }))
+    $bar.Children.Add($track) | Out-Null; $bar.Children.Add($fill) | Out-Null
+    $mid.Children.Add($bar) | Out-Null
+
+    $pill = New-SysPill $Drive.SmartStatus $Drive.SmartColorKey
+    $pill.Margin = [System.Windows.Thickness]::new(14, 0, 0, 0)
+    $pill.ToolTip = "Drive health reported by the disk (SMART)"
+    [System.Windows.Controls.Grid]::SetColumn($pill, 2)
+
+    $g.Children.Add($name) | Out-Null; $g.Children.Add($mid) | Out-Null; $g.Children.Add($pill) | Out-Null
+    $b.Child = $g
+    return $b
+}
 
 # Rail entries: Section = index into $systemSections, Info = index into $sysInfoBlocks
 $script:systemRailItems = @()
@@ -94,8 +245,7 @@ $hwGPU       = Find "HwGPU"
 $diskPanel   = Find "DiskPanel"
 $netPanel    = Find "NetAdapterPanel"
 
-# Card helpers (New-InfoRow / New-AdapterHeader / New-Separator) live in
-# Helpers\Helpers-Cards.ps1 and are dot-sourced from Scy.ps1.
+# Rows are built with the New-Sys* helpers at the top of this file.
 
 # ── Refresh All (background job) ──────────────────────────────────
 # Gathers OS, hardware, drives and network in one job and fills every Info block.
@@ -166,6 +316,7 @@ function Populate-SysInfo {
                     Name          = $d.Name + ":\"
                     Label         = [string]$free + " GB free of " + [string]$tot + " GB"
                     ColorKey      = if ($pct -lt 0.10) { "DangerBrush" } elseif ($pct -lt 0.20) { "WarningBrush" } else { "FgBrush" }
+                    Used          = 1 - $pct
                     SmartStatus   = $smartText
                     SmartColorKey = $smartColor
                 }
@@ -207,40 +358,33 @@ function Populate-SysInfo {
             $hwRAM.Text   = [string]$d.Ram + " GB"
             $hwGPU.Text   = $d.GpuName
 
-            # Drives card
-            $diskPanel.Children.Clear()
-            $alt = $false
-            foreach ($dd in $d.DriveData) {
-                $diskPanel.Children.Add((New-InfoRow $dd.Name $dd.Label $dd.ColorKey $alt)) | Out-Null
-                $alt = -not $alt
-                $diskPanel.Children.Add((New-InfoRow "  SMART" $dd.SmartStatus $dd.SmartColorKey $alt)) | Out-Null
-                $alt = -not $alt
+            # Drives card: one row per drive with a usage bar
+            if ($d.DriveData.Count -eq 0) {
+                Set-SysPanelMessage $diskPanel "No drives found."
+            } else {
+                $diskPanel.Children.Clear()
+                foreach ($dd in $d.DriveData) { $diskPanel.Children.Add((New-SysDriveRow $dd)) | Out-Null }
+                Close-SysRows $diskPanel
             }
 
-            # Network card
-            $netPanel.Children.Clear()
+            # Network card: adapter name, then its address rows
             if ($d.NetData.Count -eq 0) {
-                $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = "No active network adapters found."
-                $tb.FontSize = 12
-                $tb.Margin   = [System.Windows.Thickness]::new(4, 2, 0, 2)
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                $netPanel.Children.Add($tb) | Out-Null
+                Set-SysPanelMessage $netPanel "No connected network adapters found."
             } else {
-                $first = $true
+                $netPanel.Children.Clear()
                 foreach ($cfg in $d.NetData) {
-                    if (-not $first) { $netPanel.Children.Add((New-Separator)) | Out-Null }
-                    $first = $false
-
-                    $netPanel.Children.Add((New-AdapterHeader $cfg.Alias)) | Out-Null
-                    $netPanel.Children.Add((New-InfoRow "IP Address" $cfg.IP "FgBrush" $false)) | Out-Null
-
-                    $gw = if ($cfg.Gateway) { $cfg.Gateway } else { "N/A" }
-                    $netPanel.Children.Add((New-InfoRow "Gateway" $gw "FgBrush" $true)) | Out-Null
-
+                    $hdr = New-Object System.Windows.Controls.Border
+                    $hdr.Padding = [System.Windows.Thickness]::new(14, 10, 14, 2)
+                    $hdr.Tag = $cfg.Alias
+                    $hdr.Child = New-SysText $cfg.Alias -Bold
+                    $netPanel.Children.Add($hdr) | Out-Null
+                    $gw  = if ($cfg.Gateway) { $cfg.Gateway } else { "N/A" }
                     $dns = if ($cfg.DNS) { $cfg.DNS } else { "N/A" }
-                    $netPanel.Children.Add((New-InfoRow "DNS" $dns "FgBrush" $false)) | Out-Null
+                    $netPanel.Children.Add((New-SysRow "IP address" $cfg.IP -Mono)) | Out-Null
+                    $netPanel.Children.Add((New-SysRow "Gateway" $gw -Mono)) | Out-Null
+                    $netPanel.Children.Add((New-SysRow "DNS" $dns -Mono)) | Out-Null
                 }
+                Close-SysRows $netPanel
             }
 
             Complete-SysInfoLoad $true
@@ -294,45 +438,42 @@ foreach ($__refreshBtn in @("BtnRefreshOS", "BtnRefreshHardware", "BtnRefreshDri
 }
 
 # ── "Not loaded yet" state ───────────────────────────────────────
-# Info only gathers when asked. Until the first load, each block shows a one-line
-# hint with a Load button in place of its (empty) rows.
+# Info only gathers when asked. Until the first load, each card shows an empty
+# state (Load as the page's primary button + one sentence) in place of its rows.
+$script:sysInfoNotLoadedText = "Nothing loaded yet. Load reads this from Windows and changes nothing."
 $script:sysInfoHints = @()
 foreach ($__blk in $script:sysInfoBlocks) {
-    $__stack = (Find $__blk.Block).Child
-    $__hint = New-Object System.Windows.Controls.StackPanel
-    $__hint.Orientation = "Horizontal"
+    $__hint = New-Object System.Windows.Controls.DockPanel
     $__hint.Tag = "SysInfoNotLoaded"
-    $__text = New-Object System.Windows.Controls.TextBlock
-    $__text.Text = "Not loaded yet."
-    $__text.FontSize = 12
-    $__text.VerticalAlignment = "Center"
-    $__text.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+    $__hint.Margin = [System.Windows.Thickness]::new(14, 14, 14, 14)
     $__load = New-Object System.Windows.Controls.Button
     $__load.Content = "Load"
-    $__load.Style = $window.Resources["SecondaryButton"]
-    $__load.FontSize = 11
-    $__load.Padding = [System.Windows.Thickness]::new(10, 3, 10, 3)
-    $__load.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
+    $__load.Style = $window.Resources["ActionButton"]
+    $__load.MinWidth = 72
     $__load.Add_Click({ Populate-SysInfo; Populate-ExecPolicy })
-    $__hint.Children.Add($__text) | Out-Null
+    [System.Windows.Controls.DockPanel]::SetDock($__load, "Left")
+    $__text = New-SysText $script:sysInfoNotLoadedText "MutedText" -Wrap
+    $__text.Margin = [System.Windows.Thickness]::new(14, 0, 0, 0)
     $__hint.Children.Add($__load) | Out-Null
-    $__stack.Children.Insert(1, $__hint)
+    $__hint.Children.Add($__text) | Out-Null
+    (Find $__blk.Body).Children.Insert(0, $__hint)
     $script:sysInfoHints += @{ Text = $__text; Button = $__load }
 }
 
-# Loaded: show the rows, hide the hint. Not loaded: the reverse. $Message
-# replaces the hint text (e.g. while loading or after a failure).
+# Loaded: show the rows and the refresh/copy icons, hide the empty state. Not
+# loaded: the reverse. $Message replaces the empty-state text (loading, failure).
 function Set-SysInfoLoaded {
-    param([bool]$Loaded, [string]$Message = "Not loaded yet.", [bool]$Busy = $false)
+    param([bool]$Loaded, [string]$Message = $script:sysInfoNotLoadedText, [bool]$Busy = $false, [string]$Brush = "MutedText")
     foreach ($blk in $script:sysInfoBlocks) {
-        $stack = (Find $blk.Block).Child
-        for ($i = 1; $i -lt $stack.Children.Count; $i++) {
-            $isHint = ($stack.Children[$i].Tag -eq "SysInfoNotLoaded")
-            $stack.Children[$i].Visibility = if ($isHint -ne $Loaded) { "Visible" } else { "Collapsed" }
+        $body = Find $blk.Body
+        foreach ($child in $body.Children) {
+            $isHint = ($child.Tag -eq "SysInfoNotLoaded")
+            $child.Visibility = if ($isHint -ne $Loaded) { "Visible" } else { "Collapsed" }
         }
+        (Find $blk.Icons).Visibility = if ($Loaded) { "Visible" } else { "Collapsed" }
     }
     foreach ($h in $script:sysInfoHints) {
-        $h.Text.Text = $Message
+        Set-SysText $h.Text $Message $Brush
         $h.Button.IsEnabled = -not $Busy
     }
     $script:sysInfoLoaded = $Loaded
@@ -347,7 +488,7 @@ function Start-SysInfoLoad {
 function Complete-SysInfoLoad {
     param([bool]$Ok)
     if ($Ok) { Set-SysInfoLoaded $true }
-    elseif (-not $script:sysInfoLoaded) { Set-SysInfoLoaded $false "Couldn't load system info." }
+    elseif (-not $script:sysInfoLoaded) { Set-SysInfoLoaded $false "Couldn't load system info. Try Load again." -Brush "DangerBrush" }
 }
 
 # ── Copy-all buttons (OS, Hardware, Drives, Network) ─────────────
@@ -391,47 +532,21 @@ function Invoke-CopyAllFlash {
     Invoke-CopyAllFlash -Button $this -Text ($lines -join "`n")
 })
 
-(Find "BtnCopyDrives").Add_Click({
-    $panel = Find "DiskPanel"
+# Drive and adapter rows carry their copy text in Tag (see New-SysDriveRow / New-SysRow)
+function Get-SysPanelCopyText {
+    param($Panel, [string]$Empty)
     $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($child in $panel.Children) {
-        if ($child -isnot [System.Windows.Controls.Border]) { continue }
-        $grid = $child.Child
-        if ($grid -isnot [System.Windows.Controls.Grid]) { continue }
-        $label = $null
-        $value = $null
-        foreach ($c in $grid.Children) {
-            if ($c -is [System.Windows.Controls.TextBlock]) {
-                if ($null -eq $label) { $label = $c.Text } else { $value = $c.Text }
-            }
-        }
-        if ($label -and $value) { $lines.Add(("{0,-12} {1}" -f $label, $value)) }
+    foreach ($child in $Panel.Children) {
+        if ($child.Tag -is [string] -and $child.Tag) { $lines.Add($child.Tag) }
     }
-    if ($lines.Count -eq 0) { $lines.Add("(no drive info loaded)") }
-    Invoke-CopyAllFlash -Button $this -Text ($lines -join "`n")
+    if ($lines.Count -eq 0) { $lines.Add($Empty) }
+    return ($lines -join "`n")
+}
+
+(Find "BtnCopyDrives").Add_Click({
+    Invoke-CopyAllFlash -Button $this -Text (Get-SysPanelCopyText (Find "DiskPanel") "(no drive info loaded)")
 })
 
 (Find "BtnCopyNetwork").Add_Click({
-    $panel = Find "NetAdapterPanel"
-    $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($child in $panel.Children) {
-        if ($child -is [System.Windows.Controls.TextBlock]) {
-            $lines.Add($child.Text)
-        } elseif ($child -is [System.Windows.Controls.Border]) {
-            $grid = $child.Child
-            if ($grid -is [System.Windows.Controls.Grid]) {
-                $label = $null; $value = $null
-                foreach ($c in $grid.Children) {
-                    if ($c -is [System.Windows.Controls.TextBlock]) {
-                        if ($null -eq $label) { $label = $c.Text } else { $value = $c.Text }
-                    }
-                }
-                if ($label -and $value) { $lines.Add(("{0,-12} {1}" -f $label, $value)) }
-            } elseif ($grid -is [System.Windows.Controls.TextBlock]) {
-                $lines.Add($grid.Text)
-            }
-        }
-    }
-    if ($lines.Count -eq 0) { $lines.Add("(no network info loaded)") }
-    Invoke-CopyAllFlash -Button $this -Text ($lines -join "`n")
+    Invoke-CopyAllFlash -Button $this -Text (Get-SysPanelCopyText (Find "NetAdapterPanel") "(no network info loaded)")
 })

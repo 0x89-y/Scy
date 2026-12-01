@@ -14,74 +14,74 @@ function New-SSHKeyRow {
     $pubText = ""
     try { $pubText = (Get-Content $PubKeyPath -Raw -ErrorAction Stop).Trim() } catch {}
 
-    $border            = New-Object System.Windows.Controls.Border
-    $border.Background  = [System.Windows.Media.Brushes]::Transparent
+    # Table row: name | type | fingerprint | copy (columns match the header in Scy.xaml)
+    $border = New-Object System.Windows.Controls.Border
     $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
     $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-    $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-    $border.Padding    = [System.Windows.Thickness]::new(4, 9, 4, 9)
-    $border.Margin     = [System.Windows.Thickness]::new(0)
+    $border.Padding = [System.Windows.Thickness]::new(12, 7, 12, 7)
 
     $grid = New-Object System.Windows.Controls.Grid
-    $c0   = New-Object System.Windows.Controls.ColumnDefinition
-    $c0.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-    $c1   = New-Object System.Windows.Controls.ColumnDefinition
-    $c1.Width = [System.Windows.GridLength]::Auto
-    $grid.ColumnDefinitions.Add($c0)
-    $grid.ColumnDefinitions.Add($c1)
+    foreach ($w in 180, 80, 0, 36) {
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        $cd.Width = if ($w) { [System.Windows.GridLength]::new($w) } else { [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) }
+        $grid.ColumnDefinitions.Add($cd)
+    }
 
-    # Left: key name + fingerprint preview
-    $left = New-Object System.Windows.Controls.StackPanel
-    [System.Windows.Controls.Grid]::SetColumn($left, 0)
+    # "ssh-ed25519 AAAA... comment" -> type "ed25519", key body
+    $parts = if ($pubText) { $pubText -split '\s+' } else { @() }
+    $type  = if ($parts.Count) { $parts[0] -replace '^ssh-', '' -replace '^ecdsa-sha2-.*', 'ecdsa' } else { [string][char]0x2014 }
 
-    $nameTb          = New-Object System.Windows.Controls.TextBlock
-    $nameTb.Text     = $keyName
-    $nameTb.FontSize = 13
-    $nameTb.FontWeight = "SemiBold"
-    $nameTb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
+    $cells = @(
+        (New-SSHText $keyName "FgBrush" -Bold),
+        (New-SSHText $type "MutedText" -Mono),
+        # Key body for now; Populate-SSHKeys swaps in the fingerprint once its ssh-keygen job finishes
+        (New-SSHText $(if ($parts.Count -ge 2) { $parts[1] } else { "(could not read key)" }) "MutedText" -Mono)
+    )
+    $cells[0].ToolTip = $PubKeyPath
+    $cells[2].ToolTip = $pubText
+    $script:sshPreviewBlocks[$PubKeyPath] = $cells[2]
 
-    $previewTb           = New-Object System.Windows.Controls.TextBlock
-    $previewTb.FontSize  = 10
-    $previewTb.TextTrimming = "CharacterEllipsis"
-    $previewTb.Margin    = [System.Windows.Thickness]::new(0, 2, 0, 0)
-    $previewTb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-
-    # Truncated pub key for now; Populate-SSHKeys swaps in the fingerprint once
-    # its background ssh-keygen job finishes.
-    $previewTb.Text = if ($pubText) { $pubText.Substring(0, [Math]::Min(80, $pubText.Length)) + "..." } else { "(could not read key)" }
-    $script:sshPreviewBlocks[$PubKeyPath] = $previewTb
-
-    $left.Children.Add($nameTb)    | Out-Null
-    $left.Children.Add($previewTb) | Out-Null
-
-    # Right: copy button
-    $copyBtn         = New-Object System.Windows.Controls.Button
-    $copyBtn.Content = "copy pubkey"
-    $copyBtn.Style   = $window.Resources["CopyButton"]
-    $copyBtn.VerticalAlignment = "Center"
-    $copyBtn.Margin  = [System.Windows.Thickness]::new(10, 0, 0, 0)
+    $copyBtn = New-Object System.Windows.Controls.Button
+    $copyBtn.Style      = $window.Resources["CopyButton"]
+    $copyBtn.Content    = [string][char]0xE8C8
+    $copyBtn.FontFamily = [System.Windows.Media.FontFamily]::new("Segoe MDL2 Assets")
+    $copyBtn.FontSize   = 12
+    $copyBtn.ToolTip    = "Copy public key"
+    $copyBtn.HorizontalAlignment = "Right"
+    $copyBtn.IsEnabled  = [bool]$pubText
     $capturedPub = $pubText
-    $capturedBtn = $copyBtn
-    $copyBtn.Add_Click({
-        if ($capturedPub) {
-            [System.Windows.Clipboard]::SetText($capturedPub)
-            $capturedBtn.Content = ([char]0x2713) + " copied"
-            $t = New-Object System.Windows.Threading.DispatcherTimer
-            $t.Interval = [TimeSpan]::FromSeconds(1.5)
-            $t.Tag = $capturedBtn
-            $t.Add_Tick({
-                $args[0].Tag.Content = "copy pubkey"
-                $args[0].Stop()
-            })
-            $t.Start()
-        }
-    }.GetNewClosure())
-    [System.Windows.Controls.Grid]::SetColumn($copyBtn, 1)
+    $copyBtn.Add_Click({ if ($capturedPub) { Invoke-CopyAllFlash -Button $this -Text $capturedPub } }.GetNewClosure())
+    $cells += $copyBtn
 
-    $grid.Children.Add($left)    | Out-Null
-    $grid.Children.Add($copyBtn) | Out-Null
+    for ($i = 0; $i -lt $cells.Count; $i++) {
+        if ($i -gt 0) { $cells[$i].Margin = [System.Windows.Thickness]::new(8, 0, 0, 0) }
+        [System.Windows.Controls.Grid]::SetColumn($cells[$i], $i)
+        $grid.Children.Add($cells[$i]) | Out-Null
+    }
     $border.Child = $grid
     return $border
+}
+
+function New-SSHText {
+    param([string]$Text, [string]$Brush = "FgBrush", [switch]$Mono, [switch]$Bold)
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = 12
+    $tb.VerticalAlignment = "Center"
+    $tb.TextTrimming = "CharacterEllipsis"
+    if ($Bold) { $tb.FontWeight = "SemiBold" }
+    if ($Mono) { $tb.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont") }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+# A muted sentence inside the key table
+function Add-SSHMessage {
+    param([string]$Text)
+    $tb = New-SSHText $Text "MutedText"
+    $tb.TextWrapping = "Wrap"
+    $tb.Margin = [System.Windows.Thickness]::new(12, 10, 12, 10)
+    $sshKeyPanel.Children.Add($tb) | Out-Null
 }
 
 # ── Populate key list ─────────────────────────────────────────────
@@ -89,24 +89,14 @@ function Populate-SSHKeys {
     $sshKeyPanel.Children.Clear()
 
     if (-not (Test-Path $sshDir)) {
-        $tb          = New-Object System.Windows.Controls.TextBlock
-        $tb.Text     = "~/.ssh/ directory not found."
-        $tb.FontSize = 12
-        $tb.Margin   = [System.Windows.Thickness]::new(2, 2, 0, 2)
-        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $sshKeyPanel.Children.Add($tb) | Out-Null
+        Add-SSHMessage "No .ssh folder yet. Create a key below and it will be made."
         return
     }
 
     $pubKeys = @(Get-ChildItem -Path $sshDir -Filter "*.pub" -ErrorAction SilentlyContinue)
 
     if ($pubKeys.Count -eq 0) {
-        $tb          = New-Object System.Windows.Controls.TextBlock
-        $tb.Text     = "No public keys found in ~/.ssh/"
-        $tb.FontSize = 12
-        $tb.Margin   = [System.Windows.Thickness]::new(2, 2, 0, 2)
-        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $sshKeyPanel.Children.Add($tb) | Out-Null
+        Add-SSHMessage "No keys yet. Create one below."
         return
     }
 
@@ -135,8 +125,13 @@ function Populate-SSHKeys {
         -OnComplete {
             param($fingerprints, $err, $ctx)
             if ($err -or -not $fingerprints) { return }
+            # "256 SHA256:abc... comment (ED25519)" -> "SHA256:abc..."; the full line in the tooltip
             foreach ($p in $fingerprints.Keys) {
-                if ($script:sshPreviewBlocks.ContainsKey($p)) { $script:sshPreviewBlocks[$p].Text = $fingerprints[$p] }
+                if (-not $script:sshPreviewBlocks.ContainsKey($p)) { continue }
+                $fp = [string]$fingerprints[$p]
+                $tokens = $fp -split ' '
+                $script:sshPreviewBlocks[$p].Text    = if ($tokens.Count -ge 2) { $tokens[1] } else { $fp }
+                $script:sshPreviewBlocks[$p].ToolTip = $fp
             }
         } | Out-Null
 }
@@ -156,7 +151,7 @@ function Test-SSHKeyFileName {
 
 # ── Create key ────────────────────────────────────────────────────
 (Find "BtnSSHCreate").Add_Click({
-    $keyType  = ((Find "SSHKeyType").SelectedItem).Content
+    $keyType  = if ((Find "SSHKeyTypeRsa").IsChecked) { "rsa" } elseif ((Find "SSHKeyTypeEcdsa").IsChecked) { "ecdsa" } else { "ed25519" }
     $comment  = (Find "SSHKeyComment").Text.Trim()
     $filename = (Find "SSHKeyFilename").Text.Trim()
 

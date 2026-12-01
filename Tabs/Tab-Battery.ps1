@@ -1,25 +1,21 @@
 ﻿# ── Battery Health Report ─────────────────────────────────────────
 $batteryStatusPanel   = Find "BatteryStatusPanel"
-$batteryCapacityPanel = Find "BatteryCapacityPanel"
-$batteryHealthPanel   = Find "BatteryHealthPanel"
 $batteryHistoryPanel  = Find "BatteryHistoryPanel"
+$batteryStatusText    = Find "BatteryStatusText"
+$batteryStats         = Find "BatteryStats"
+$btnBatteryRefresh    = Find "BtnBatteryRefresh"
 
-# One message in every battery block: not loaded yet, loading, or failed.
+# One sentence in both battery cards: not loaded yet, loading, or failed.
 function Set-BatteryPanelsMessage {
     param([string]$Text, [string]$BrushKey = "MutedText")
-    foreach ($p in @($batteryStatusPanel, $batteryCapacityPanel, $batteryHealthPanel, $batteryHistoryPanel)) {
-        $p.Children.Clear()
-        $tb = New-Object System.Windows.Controls.TextBlock
-        $tb.Text = $Text; $tb.FontSize = 12; $tb.TextWrapping = "Wrap"
-        $tb.Margin = [System.Windows.Thickness]::new(0, 2, 0, 2)
-        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $BrushKey)
-        $p.Children.Add($tb) | Out-Null
-    }
+    foreach ($p in @($batteryStatusPanel, $batteryHistoryPanel)) { Set-SysPanelMessage $p $Text $BrushKey }
 }
-Set-BatteryPanelsMessage "Not loaded yet. Use the refresh button above."
+Set-BatteryPanelsMessage "Nothing loaded yet. Load reads the Windows battery report."
 
 function Populate-BatteryInfo {
     Set-BusyStatus "Generating battery report..."
+    Set-SysText $batteryStatusText "Generating the battery report..."
+    $btnBatteryRefresh.IsEnabled = $false
     Set-BatteryPanelsMessage "Loading..."
 
     Start-ScyJob `
@@ -140,246 +136,95 @@ function Populate-BatteryInfo {
         } `
         -OnComplete {
             param($d, $err, $ctx)
+            $btnBatteryRefresh.IsEnabled = $true
+            $btnBatteryRefresh.Content   = "Refresh"
             if ($err) {
                 Write-ScyLog "Battery info failed: $err" "ERROR"
-                Set-BatteryPanelsMessage "Couldn't read battery info: $($err.Exception.Message)" "DangerBrush"
+                $batteryStats.Visibility = "Collapsed"
+                Set-SysText $batteryStatusText "Couldn't read battery info: $($err.Exception.Message)" "DangerBrush"
+                Set-BatteryPanelsMessage "Nothing to show."
                 Set-ReadyStatus
                 return
             }
             if ($d.ReportError) { Write-ScyLog "Battery report: $($d.ReportError)" "WARN" }
             $reportNote = if ($d.ReportError) { "Couldn't read the battery report: $($d.ReportError)" } else { $null }
 
-            function _MakeRow {
-                param([string]$Label, [string]$Value, [string]$BrushKey = "FgBrush", [bool]$Alt = $false)
-                $border = New-Object System.Windows.Controls.Border
-                $border.Background   = [System.Windows.Media.Brushes]::Transparent
-                $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-                $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-                $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-                $border.Padding      = [System.Windows.Thickness]::new(4, 8, 4, 8)
-                $border.Margin       = [System.Windows.Thickness]::new(0)
-
-                $grid = New-Object System.Windows.Controls.Grid
-                $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
-                $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                $grid.ColumnDefinitions.Add($c0); $grid.ColumnDefinitions.Add($c1)
-
-                $lbl = New-Object System.Windows.Controls.TextBlock
-                $lbl.Text = $Label; $lbl.FontSize = 12; $lbl.MinWidth = 150
-                $lbl.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                [System.Windows.Controls.Grid]::SetColumn($lbl, 0)
-
-                $val = New-Object System.Windows.Controls.TextBlock
-                $val.Text = $Value; $val.FontSize = 12
-                $val.HorizontalAlignment = "Right"; $val.TextAlignment = "Right"; $val.TextWrapping = "Wrap"
-                $val.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $BrushKey)
-                [System.Windows.Controls.Grid]::SetColumn($val, 1)
-
-                $grid.Children.Add($lbl) | Out-Null; $grid.Children.Add($val) | Out-Null
-                $border.Child = $grid
-                return $border
-            }
-
             if (-not $d.HasBattery) {
-                $batteryStatusPanel.Children.Clear()
-                $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = "No battery detected. This feature is for laptops."
-                $tb.FontSize = 12
-                $tb.Margin   = [System.Windows.Thickness]::new(0, 2, 0, 2)
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "WarningBrush")
-                $batteryStatusPanel.Children.Add($tb) | Out-Null
-
-                foreach ($p in @($batteryCapacityPanel, $batteryHealthPanel, $batteryHistoryPanel)) {
-                    $p.Children.Clear()
-                    $na = New-Object System.Windows.Controls.TextBlock
-                    $na.Text = "N/A"; $na.FontSize = 12
-                    $na.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                    $p.Children.Add($na) | Out-Null
-                }
-
+                $batteryStats.Visibility = "Collapsed"
+                Set-SysText $batteryStatusText "No battery detected."
+                Set-SysPanelMessage $batteryStatusPanel "No battery detected. This page is for laptops." "WarningBrush"
+                Set-SysPanelMessage $batteryHistoryPanel "Nothing to show."
                 Set-ReadyStatus
                 return
             }
 
-            # ── Status panel ──
+            $healthColor = if (-not $d.HealthPct) { "FgBrush" }
+                           elseif ($d.HealthPct -ge 80) { "SuccessBrush" }
+                           elseif ($d.HealthPct -ge 50) { "WarningBrush" }
+                           else { "DangerBrush" }
+
+            # ── Stat strip ──
+            $batteryStats.Visibility = "Visible"
+            Set-SysText (Find "BatStatCharge") "$($d.ChargePercent)%" "FgBrush"
+            $wearCell = Find "BatStatWear"
+            if ($d.DesignCap) {
+                Set-SysText (Find "BatStatDesign") "$([math]::Round($d.DesignCap / 1000, 2)) Wh" "FgBrush"
+                Set-SysText (Find "BatStatFull")   "$([math]::Round($d.FullChargeCap / 1000, 2)) Wh" "FgBrush"
+                $wearPct = if ($d.HealthPct) { "$([math]::Round(100 - $d.HealthPct, 1))%" } else { [string][char]0x2014 }
+                Set-SysText $wearCell $wearPct $healthColor
+                $wearCell.ToolTip = "$([math]::Round(($d.DesignCap - $d.FullChargeCap) / 1000, 2)) Wh less than when new"
+            } else {
+                foreach ($n in @("BatStatDesign", "BatStatFull")) { Set-SysText (Find $n) ([string][char]0x2014) "MutedText" }
+                Set-SysText $wearCell ([string][char]0x2014) "MutedText"
+                $wearCell.ToolTip = $null
+            }
+            Set-SysText (Find "BatStatCycles") $(if ($d.CycleCount) { [string]$d.CycleCount } else { [string][char]0x2014 }) "FgBrush"
+
+            if ($reportNote) { Set-SysText $batteryStatusText $reportNote "DangerBrush" }
+            elseif (-not $d.DesignCap) { Set-SysText $batteryStatusText "Capacity and history need the full report: run Scy as administrator." "WarningBrush" }
+            else { Set-SysText $batteryStatusText ("Battery report read at " + (Get-Date).ToString("HH:mm") + ".") }
+
+            # ── Status card ──
             $batteryStatusPanel.Children.Clear()
-            $alt = $false
             $statusBrush = switch ($d.StatusCode) {
                 5 { "DangerBrush" }; 4 { "WarningBrush" }
                 3 { "SuccessBrush" }; 6 { "AccentBrush" }; 7 { "AccentBrush" }; 8 { "AccentBrush" }; 9 { "AccentBrush" }
                 default { "FgBrush" }
             }
-            $batteryStatusPanel.Children.Add((_MakeRow "Status"         $d.StatusText       $statusBrush $alt)) | Out-Null; $alt = -not $alt
-            $batteryStatusPanel.Children.Add((_MakeRow "Charge"         "$($d.ChargePercent)%" "FgBrush" $alt)) | Out-Null; $alt = -not $alt
-            $batteryStatusPanel.Children.Add((_MakeRow "Time Remaining" $d.RuntimeText      "FgBrush"    $alt)) | Out-Null; $alt = -not $alt
-            $batteryStatusPanel.Children.Add((_MakeRow "Chemistry"      $d.Chemistry        "FgBrush"    $alt)) | Out-Null; $alt = -not $alt
-            if ($d.DeviceID) {
-                $batteryStatusPanel.Children.Add((_MakeRow "Device ID"  $d.DeviceID         "MutedText"  $alt)) | Out-Null
-            }
-
-            # ── Capacity panel ──
-            $batteryCapacityPanel.Children.Clear()
-            $alt = $false
-            if ($d.DesignCap) {
-                $designMWh     = [math]::Round($d.DesignCap / 1000, 2)
-                $fullChargeMWh = [math]::Round($d.FullChargeCap / 1000, 2)
-                $wearMWh       = [math]::Round(($d.DesignCap - $d.FullChargeCap) / 1000, 2)
-
-                $batteryCapacityPanel.Children.Add((_MakeRow "Design Capacity"      "${designMWh} Wh"     "FgBrush"      $alt)) | Out-Null; $alt = -not $alt
-                $batteryCapacityPanel.Children.Add((_MakeRow "Full Charge Capacity" "${fullChargeMWh} Wh" "FgBrush"      $alt)) | Out-Null; $alt = -not $alt
-                $batteryCapacityPanel.Children.Add((_MakeRow "Capacity Lost"        "${wearMWh} Wh"       "WarningBrush" $alt)) | Out-Null; $alt = -not $alt
-                if ($d.CycleCount) {
-                    $batteryCapacityPanel.Children.Add((_MakeRow "Cycle Count" $d.CycleCount "FgBrush" $alt)) | Out-Null
-                }
-            } else {
-                $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = if ($reportNote) { $reportNote } else { "Could not retrieve capacity data (run as Admin for full report)." }
-                $tb.FontSize = 12; $tb.TextWrapping = "Wrap"
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($reportNote) { "DangerBrush" } else { "MutedText" }))
-                $batteryCapacityPanel.Children.Add($tb) | Out-Null
-            }
-
-            # ── Health panel ──
-            $batteryHealthPanel.Children.Clear()
+            $batteryStatusPanel.Children.Add((New-SysRow "Status"         $d.StatusText  $statusBrush)) | Out-Null
+            $batteryStatusPanel.Children.Add((New-SysRow "Time remaining" $d.RuntimeText -Mono)) | Out-Null
             if ($d.HealthPct) {
-                $healthColor = if ($d.HealthPct -ge 80) { "SuccessBrush" }
-                               elseif ($d.HealthPct -ge 50) { "WarningBrush" }
-                               else { "DangerBrush" }
-
-                $bigPct = New-Object System.Windows.Controls.TextBlock
-                $bigPct.Text     = "$($d.HealthPct)%"
-                $bigPct.FontSize = 36; $bigPct.FontWeight = "Bold"
-                $bigPct.HorizontalAlignment = "Center"
-                $bigPct.Margin   = [System.Windows.Thickness]::new(0, 4, 0, 4)
-                $bigPct.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $healthColor)
-                $batteryHealthPanel.Children.Add($bigPct) | Out-Null
-
-                $label = New-Object System.Windows.Controls.TextBlock
-                $label.Text     = "of original capacity"
-                $label.FontSize = 11; $label.HorizontalAlignment = "Center"
-                $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                $batteryHealthPanel.Children.Add($label) | Out-Null
-
-                $barOuter = New-Object System.Windows.Controls.Border
-                $barOuter.Height = 8; $barOuter.CornerRadius = [System.Windows.CornerRadius]::new(4)
-                $barOuter.Margin = [System.Windows.Thickness]::new(0, 10, 0, 4)
-                $barOuter.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "InputBgBrush")
-
-                $barGrid = New-Object System.Windows.Controls.Grid
-                $filled  = [math]::Max(0, [math]::Min(100, $d.HealthPct))
-                $cFill   = New-Object System.Windows.Controls.ColumnDefinition
-                $cFill.Width  = New-Object System.Windows.GridLength($filled, [System.Windows.GridUnitType]::Star)
-                $cEmpty = New-Object System.Windows.Controls.ColumnDefinition
-                $cEmpty.Width = New-Object System.Windows.GridLength((100 - $filled), [System.Windows.GridUnitType]::Star)
-                $barGrid.ColumnDefinitions.Add($cFill)
-                $barGrid.ColumnDefinitions.Add($cEmpty)
-
-                $fillBorder = New-Object System.Windows.Controls.Border
-                $fillBorder.Height = 8; $fillBorder.CornerRadius = [System.Windows.CornerRadius]::new(4)
-                $fillBorder.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, $healthColor)
-                [System.Windows.Controls.Grid]::SetColumn($fillBorder, 0)
-                $barGrid.Children.Add($fillBorder) | Out-Null
-                $barOuter.Child = $barGrid
-
-                $batteryHealthPanel.Children.Add($barOuter) | Out-Null
-
                 $ratingText = if ($d.HealthPct -ge 90) { "Excellent" }
                               elseif ($d.HealthPct -ge 80) { "Good" }
                               elseif ($d.HealthPct -ge 60) { "Fair" }
                               elseif ($d.HealthPct -ge 40) { "Poor" }
-                              else { "Replace Soon" }
-                $rating = New-Object System.Windows.Controls.TextBlock
-                $rating.Text     = $ratingText; $rating.FontSize = 11
-                $rating.HorizontalAlignment = "Center"
-                $rating.Margin   = [System.Windows.Thickness]::new(0, 4, 0, 0)
-                $rating.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $healthColor)
-                $batteryHealthPanel.Children.Add($rating) | Out-Null
-            } else {
-                $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = "Health data unavailable"; $tb.FontSize = 12
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                $batteryHealthPanel.Children.Add($tb) | Out-Null
+                              else { "Replace soon" }
+                $batteryStatusPanel.Children.Add((New-SysRow "Health" "$ratingText ($($d.HealthPct)% of original capacity)" $healthColor)) | Out-Null
             }
+            $batteryStatusPanel.Children.Add((New-SysRow "Chemistry"      $d.Chemistry)) | Out-Null
+            if ($d.DeviceID) {
+                $batteryStatusPanel.Children.Add((New-SysRow "Device ID"  $d.DeviceID "MutedText" -Mono)) | Out-Null
+            }
+            Close-SysRows $batteryStatusPanel
 
-            # ── History panel ──
-            $batteryHistoryPanel.Children.Clear()
+            # ── History table ──
             if ($d.HistoryData.Count -gt 0) {
-                $hdr = New-Object System.Windows.Controls.Border
-                $hdr.Padding = [System.Windows.Thickness]::new(10, 6, 10, 6)
-                $hdr.Margin  = [System.Windows.Thickness]::new(0, 0, 0, 3)
-
-                $hGrid = New-Object System.Windows.Controls.Grid
-                $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = New-Object System.Windows.GridLength(2, [System.Windows.GridUnitType]::Star)
-                $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                $hc2 = New-Object System.Windows.Controls.ColumnDefinition; $hc2.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                $hGrid.ColumnDefinitions.Add($hc0); $hGrid.ColumnDefinitions.Add($hc1); $hGrid.ColumnDefinitions.Add($hc2)
-
-                $h0 = New-Object System.Windows.Controls.TextBlock; $h0.Text = "Time"; $h0.FontSize = 11; $h0.FontWeight = "SemiBold"
-                $h0.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                [System.Windows.Controls.Grid]::SetColumn($h0, 0)
-
-                $h1 = New-Object System.Windows.Controls.TextBlock; $h1.Text = "Source"; $h1.FontSize = 11; $h1.FontWeight = "SemiBold"
-                $h1.HorizontalAlignment = "Center"
-                $h1.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                [System.Windows.Controls.Grid]::SetColumn($h1, 1)
-
-                $h2 = New-Object System.Windows.Controls.TextBlock; $h2.Text = "Charge"; $h2.FontSize = 11; $h2.FontWeight = "SemiBold"
-                $h2.HorizontalAlignment = "Right"
-                $h2.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                [System.Windows.Controls.Grid]::SetColumn($h2, 2)
-
-                $hGrid.Children.Add($h0) | Out-Null; $hGrid.Children.Add($h1) | Out-Null; $hGrid.Children.Add($h2) | Out-Null
-                $hdr.Child = $hGrid
-                $batteryHistoryPanel.Children.Add($hdr) | Out-Null
-
-                $alt = $false
+                $batteryHistoryPanel.Children.Clear()
+                $widths = @("*", 110, 80)
+                $hCharge = New-SysText "Charge" "MutedText" -Size 11.5
+                $hCharge.TextAlignment = "Right"
+                $batteryHistoryPanel.Children.Add((New-SysTableRow @((New-SysText "Time" "MutedText" -Size 11.5), (New-SysText "Source" "MutedText" -Size 11.5), $hCharge) $widths)) | Out-Null
                 foreach ($entry in $d.HistoryData) {
-                    $row = New-Object System.Windows.Controls.Border
-                    $row.Background   = [System.Windows.Media.Brushes]::Transparent
-                    $row.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-                    $row.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-                    $row.CornerRadius = [System.Windows.CornerRadius]::new(0)
-                    $row.Padding      = [System.Windows.Thickness]::new(4, 8, 4, 8)
-                    $row.Margin       = [System.Windows.Thickness]::new(0)
-
-                    $rGrid = New-Object System.Windows.Controls.Grid
-                    $rc0 = New-Object System.Windows.Controls.ColumnDefinition; $rc0.Width = New-Object System.Windows.GridLength(2, [System.Windows.GridUnitType]::Star)
-                    $rc1 = New-Object System.Windows.Controls.ColumnDefinition; $rc1.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                    $rc2 = New-Object System.Windows.Controls.ColumnDefinition; $rc2.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                    $rGrid.ColumnDefinitions.Add($rc0); $rGrid.ColumnDefinitions.Add($rc1); $rGrid.ColumnDefinitions.Add($rc2)
-
                     $timeStr = $entry.Time
-                    try {
-                        $dt      = [datetime]::Parse($entry.Time)
-                        $timeStr = $dt.ToString("yyyy-MM-dd HH:mm")
-                    } catch { }
-
-                    $t0 = New-Object System.Windows.Controls.TextBlock; $t0.Text = $timeStr; $t0.FontSize = 11
-                    $t0.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-                    [System.Windows.Controls.Grid]::SetColumn($t0, 0)
-
-                    $srcBrush = if ($entry.Source -eq "AC") { "SuccessBrush" } else { "WarningBrush" }
-                    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $entry.Source; $t1.FontSize = 11
-                    $t1.HorizontalAlignment = "Center"
-                    $t1.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $srcBrush)
-                    [System.Windows.Controls.Grid]::SetColumn($t1, 1)
-
-                    $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = "$($entry.Pct)%"; $t2.FontSize = 11
-                    $t2.HorizontalAlignment = "Right"
-                    $t2.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-                    [System.Windows.Controls.Grid]::SetColumn($t2, 2)
-
-                    $rGrid.Children.Add($t0) | Out-Null; $rGrid.Children.Add($t1) | Out-Null; $rGrid.Children.Add($t2) | Out-Null
-                    $row.Child = $rGrid
-                    $batteryHistoryPanel.Children.Add($row) | Out-Null
-                    $alt = -not $alt
+                    try { $timeStr = ([datetime]::Parse($entry.Time)).ToString("yyyy-MM-dd HH:mm") } catch { }
+                    $pill   = New-SysPill $entry.Source $(if ($entry.Source -eq "AC") { "SuccessBrush" } else { "WarningBrush" })
+                    $charge = New-SysText "$($entry.Pct)%" -Mono
+                    $charge.TextAlignment = "Right"
+                    $batteryHistoryPanel.Children.Add((New-SysTableRow @((New-SysText $timeStr -Mono), $pill, $charge) $widths)) | Out-Null
                 }
+                Close-SysRows $batteryHistoryPanel
             } else {
-                $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = if ($reportNote) { $reportNote } else { "No usage history available (run as Admin for full report)." }
-                $tb.FontSize = 12; $tb.TextWrapping = "Wrap"
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($reportNote) { "DangerBrush" } else { "MutedText" }))
-                $batteryHistoryPanel.Children.Add($tb) | Out-Null
+                Set-SysPanelMessage $batteryHistoryPanel $(if ($reportNote) { $reportNote } else { "No usage history available (run Scy as administrator for the full report)." }) $(if ($reportNote) { "DangerBrush" } else { "MutedText" })
             }
 
             Set-ReadyStatus

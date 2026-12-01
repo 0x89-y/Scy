@@ -180,20 +180,34 @@
   $script:shortcutTileMinWidth = 220
   $__scGrid = Find "ShortcutGrid"
   if ($__scGrid) {
-      # Link sits right above the grid, built in code so Scy.xaml stays untouched.
-      $script:shortcutHiddenLink = New-ShowHiddenLink -Margin ([System.Windows.Thickness]::new(24, 0, 24, 10)) -OnClick {
+      # Link sits on the right of the tiles card's header
+      $script:shortcutHiddenLink = New-ShowHiddenLink -Margin ([System.Windows.Thickness]::new(12, 0, 0, 0)) -OnClick {
           $script:showHiddenShortcuts = -not $script:showHiddenShortcuts
           Render-Shortcuts
       }
-      $__scGrid.Parent.Children.Insert($__scGrid.Parent.Children.IndexOf($__scGrid), $script:shortcutHiddenLink)
+      $script:shortcutHiddenLink.VerticalAlignment = "Center"
+      [System.Windows.Controls.DockPanel]::SetDock($script:shortcutHiddenLink, [System.Windows.Controls.Dock]::Right)
+      (Find "ShortcutCardHeader").Children.Insert(0, $script:shortcutHiddenLink)
 
       $__scGrid.Add_SizeChanged({
           param($s, $e)
           if ($s.ActualWidth -le 0) { return }
           $cols = [Math]::Floor($s.ActualWidth / $script:shortcutTileMinWidth)
           if ($cols -lt 1) { $cols = 1 }
-          if ($s.Columns -ne $cols) { $s.Columns = [int]$cols }
+          if ($s.Columns -ne $cols) { $s.Columns = [int]$cols; Update-ShortcutTileBorders }
       })
+  }
+
+  # Hairlines between visible tiles only (left unless first column, top unless
+  # first row); the card draws the outer edge. Collapsed tiles take no cell.
+  function Update-ShortcutTileBorders {
+      $cols = [Math]::Max(1, (Find "ShortcutGrid").Columns)
+      $i = 0
+      foreach ($el in $script:shortcutElements) {
+          if ($el.Button.Visibility -ne "Visible") { continue }
+          $el.Button.BorderThickness = [System.Windows.Thickness]::new($(if ($i % $cols) { 1 } else { 0 }), $(if ($i -ge $cols) { 1 } else { 0 }), 0, 0)
+          $i++
+      }
   }
 
   function Initialize-Shortcuts {
@@ -289,8 +303,12 @@
       foreach ($sectionName in $sections.Keys) {
           foreach ($shortcut in $sections[$sectionName]) {
 
+              # Tile: name (+ admin badge) over the command in mono; the style's
+              # hover trigger lights the whole tile. Borders set by Update-ShortcutTileBorders.
               $btn = New-Object System.Windows.Controls.Button
-              $btn.Style = $window.FindResource("ShortcutRowButton")
+              $btn.Style   = $window.FindResource("ShortcutRowButton")
+              $btn.Margin  = [System.Windows.Thickness]::new(0)
+              $btn.Padding = [System.Windows.Thickness]::new(14, 11, 14, 11)
               if ($shortcut.IsHidden) { $btn.Opacity = 0.5 }   # shown via "Show hidden"; right-click > Unhide
 
               $cmdDisplay = switch ($shortcut.Command) {
@@ -299,24 +317,16 @@
                   default            { $shortcut.Command }
               }
 
-              $rowGrid = New-Object System.Windows.Controls.Grid
-              $starCol = New-Object System.Windows.Controls.ColumnDefinition
-              $starCol.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-              $autoCol = New-Object System.Windows.Controls.ColumnDefinition
-              $autoCol.Width = [System.Windows.GridLength]::Auto
-              $rowGrid.ColumnDefinitions.Add($starCol)
-              $rowGrid.ColumnDefinitions.Add($autoCol)
+              $tileStack = New-Object System.Windows.Controls.StackPanel
 
               # DockPanel (not a horizontal StackPanel) so the name gets a finite width
-              # and trims with "..." instead of running under the command column
+              # and trims with "..." instead of pushing the badge out
               $nameRow = New-Object System.Windows.Controls.DockPanel
               $nameRow.LastChildFill = $true
-              $nameRow.VerticalAlignment = "Center"
-              [System.Windows.Controls.Grid]::SetColumn($nameRow, 0)
 
               $nameBlock = New-Object System.Windows.Controls.TextBlock
               $nameBlock.Text = $shortcut.Name
-              $nameBlock.FontSize = 12
+              $nameBlock.FontSize = 13
               $nameBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
               $nameBlock.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
               $nameBlock.ToolTip = $shortcut.Name
@@ -346,16 +356,14 @@
               $cmdBlock.Text = $cmdDisplay
               $cmdBlock.FontSize = 11
               $cmdBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-              $cmdBlock.VerticalAlignment = "Center"
-              $cmdBlock.MaxWidth = 100
-              $cmdBlock.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
+              $cmdBlock.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont")
+              $cmdBlock.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
               $cmdBlock.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
               $cmdBlock.ToolTip = $cmdDisplay
-              [System.Windows.Controls.Grid]::SetColumn($cmdBlock, 1)
 
-              $rowGrid.Children.Add($nameRow)  | Out-Null
-              $rowGrid.Children.Add($cmdBlock) | Out-Null
-              $btn.Content = $rowGrid
+              $tileStack.Children.Add($nameRow)  | Out-Null
+              $tileStack.Children.Add($cmdBlock) | Out-Null
+              $btn.Content = $tileStack
 
               $btn.Tag = @{
                   Name = $shortcut.Name
@@ -504,6 +512,7 @@
       $query = if ($box) { $box.Text.Trim().ToLower() } else { "" }
       $group = $script:shortcutGroupFilter
 
+      $shown = 0
       foreach ($el in $script:shortcutElements) {
           $inGroup = ($group -eq "All" -or $el.Section -eq $group)
           # NB: not $matches - that's a PowerShell automatic variable
@@ -511,6 +520,16 @@
                      $el.Name.ToLower().Contains($query) -or
                      ($el.Command -and $el.Command.ToLower().Contains($query))
           $el.Button.Visibility = if ($inGroup -and $isMatch) { "Visible" } else { "Collapsed" }
+          if ($inGroup -and $isMatch) { $shown++ }
+      }
+      Update-ShortcutTileBorders
+
+      $title = Find "ShortcutCardTitle"
+      if ($title) { $title.Text = if ($group -eq "All") { "All shortcuts" } else { $group } }   # same name as the rail
+      $empty = Find "ShortcutEmpty"
+      if ($empty) {
+          $empty.Text = if ($query) { "No shortcuts match your search." } else { "No shortcuts to show here." }
+          $empty.Visibility = if ($shown -eq 0) { "Visible" } else { "Collapsed" }
       }
   }
 

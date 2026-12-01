@@ -745,6 +745,69 @@ $btnImportBundles.Add_Click({
     }
 })
 
+# -- Table helpers (Local installers, Installed, Updates) ---------------------
+# Same look as the Network results table: header/rows padded 12,7 with a bottom
+# hairline, status pills on InputBg. Brushes are resource references so theme
+# switches restyle existing rows.
+function New-AppsText {
+    param([string]$Text, [string]$Brush = "FgBrush", [double]$Size = 12, [switch]$Mono, [switch]$Bold)
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = $Size
+    $tb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+    $tb.VerticalAlignment = "Center"
+    if ($Bold) { $tb.FontWeight = [System.Windows.FontWeights]::SemiBold }
+    if ($Mono) { $tb.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont") }
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    return $tb
+}
+
+# $Widths: numbers are pixels, "2*" style strings are star widths. Cells after
+# the first get an 8px left gap (column headers in Scy.xaml use the same).
+function New-AppsTableRow {
+    param([object[]]$Cells, [object[]]$Widths)
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(12, 7, 12, 7)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $grid = New-Object System.Windows.Controls.Grid
+    for ($i = 0; $i -lt $Widths.Count; $i++) {
+        $w  = [string]$Widths[$i]
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        $cd.Width = if ($w.EndsWith("*")) { [System.Windows.GridLength]::new([double]$w.TrimEnd("*"), [System.Windows.GridUnitType]::Star) } else { [System.Windows.GridLength]::new([double]$w) }
+        $grid.ColumnDefinitions.Add($cd)
+        if ($i -lt $Cells.Count -and $Cells[$i]) {
+            $cell = $Cells[$i]
+            if ($i -gt 0) { $cell.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0) }
+            [System.Windows.Controls.Grid]::SetColumn($cell, $i)
+            $grid.Children.Add($cell) | Out-Null
+        }
+    }
+    $b.Child = $grid
+    return $b
+}
+
+function New-AppsPill {
+    param([string]$Text, [string]$Brush)
+    $b = New-Object System.Windows.Controls.Border
+    $b.CornerRadius = [System.Windows.CornerRadius]::new(10)
+    $b.Padding = [System.Windows.Thickness]::new(7, 1, 7, 1)
+    $b.HorizontalAlignment = "Left"
+    $b.VerticalAlignment = "Center"
+    $b.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "InputBgBrush")
+    $b.Child = New-AppsText $Text $Brush -Size 11 -Bold
+    return $b
+}
+
+# One muted (or Danger) sentence inside a table card
+function New-AppsEmptyText {
+    param([string]$Text, [string]$Brush = "MutedText")
+    $tb = New-AppsText $Text $Brush
+    $tb.TextWrapping = "Wrap"
+    $tb.Margin = [System.Windows.Thickness]::new(12, 10, 12, 10)
+    return $tb
+}
+
 # -- Local installers ---------------------------------------------------------
 $script:localInstallFolder = [System.IO.Path]::Combine($env:USERPROFILE, "Downloads")
 
@@ -752,25 +815,24 @@ function Render-LocalInstallerButtons {
     param([array]$FileList)
     $panel = Find "LocalInstallersPanel"
     $panel.Children.Clear()
+    $status = Find "LocalInstallersStatus"
 
     if ($FileList.Count -eq 0) {
-        $tb            = New-Object System.Windows.Controls.TextBlock
-        $tb.Text       = "No .exe or .msi files found."
-        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $tb.FontSize   = 12
-        $panel.Children.Add($tb) | Out-Null
+        $status.Text = ""
+        $panel.Children.Add((New-AppsEmptyText "No installers in this folder.")) | Out-Null
         return
     }
+    $status.Text = if ($FileList.Count -eq 1) { "1 installer found" } else { "$($FileList.Count) installers found" }
 
+    # Table: name | type | Run
     foreach ($f in $FileList) {
         $name     = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
         $fullPath = $f.FullName
         $fileName = $f.Name
         $btn         = New-Object System.Windows.Controls.Button
-        $btn.Content = $name
+        $btn.Content = "Run"
         $btn.Style   = $window.Resources["QuickAppButton"]
-        $btn.Margin  = [System.Windows.Thickness]::new(0, 0, 6, 6)
-        $btn.ToolTip = $fullPath
+        $btn.ToolTip = "Run $fileName"
         $btn.Add_Click(({
             try {
                 Start-Process $fullPath
@@ -779,7 +841,12 @@ function Render-LocalInstallerButtons {
                 Show-ThemedDialog "Could not run '$fileName':`n$_" "Error" "OK" "Error"
             }
         }.GetNewClosure()))
-        $panel.Children.Add($btn) | Out-Null
+        $tName = New-AppsText $name
+        $tName.ToolTip = $fullPath
+        $ext = [System.IO.Path]::GetExtension($fileName).TrimStart(".").ToLower()
+        $row = New-AppsTableRow -Widths @("1*", 64, 72) -Cells @($tName, (New-AppsText $ext "MutedText" -Mono), $btn)
+        $btn.HorizontalAlignment = "Right"
+        $panel.Children.Add($row) | Out-Null
     }
 }
 
@@ -790,11 +857,8 @@ function Update-LocalInstallers {
     (Find "LocalInstallersFolder").Text = $folder
 
     if (-not (Test-Path $folder)) {
-        $tb            = New-Object System.Windows.Controls.TextBlock
-        $tb.Text       = "Folder not found."
-        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $tb.FontSize   = 12
-        $panel.Children.Add($tb) | Out-Null
+        (Find "LocalInstallersStatus").Text = ""
+        $panel.Children.Add((New-AppsEmptyText "This folder doesn't exist. Pick another one with Change folder." "DangerBrush")) | Out-Null
         return
     }
 
@@ -811,11 +875,6 @@ function Update-LocalInstallers {
     }
 
     Render-LocalInstallerButtons $fileList
-
-    # After first scan, switch button to "Rescan" secondary style
-    $rescanBtn = Find "BtnLocalRescan"
-    $rescanBtn.Content = "Rescan"
-    $rescanBtn.Style   = $window.Resources["SecondaryButton"]
 }
 
 (Find "BtnLocalRescan").Add_Click({ Update-LocalInstallers })
@@ -834,9 +893,6 @@ function Update-LocalInstallers {
 $window.Dispatcher.BeginInvoke([action]{
     if ($script:rememberLocalInstallers -and $script:cachedLocalInstallers.Count -gt 0) {
         Render-LocalInstallerButtons $script:cachedLocalInstallers
-        $rescanBtn = Find "BtnLocalRescan"
-        $rescanBtn.Content = "Rescan"
-        $rescanBtn.Style   = $window.Resources["SecondaryButton"]
     } elseif ($script:autoScanLocalInstallers) {
         Update-LocalInstallers
     }
@@ -858,6 +914,8 @@ $storeCategoryAppsPanel  = Find "StoreCategoryAppsPanel"
 $storeCategoryName       = Find "StoreCategoryName"   # state only (holds selected category)
 $storeSearchBox          = Find "StoreSearchBox"
 $storeSearchPlaceholder  = Find "StoreSearchPlaceholder"
+$storeHeader             = Find "StoreHeader"
+$storePageTitle          = Find "StorePageTitle"
 $storeSearchClear        = Find "StoreSearchClear"
 $storeSearchArea         = Find "StoreSearchArea"
 $storeSearchHeader       = Find "StoreSearchHeader"
@@ -2040,6 +2098,11 @@ function Show-StoreCategory {
 
     Build-StoreCategoryRail -Active $Category
 
+    # Title + search only over the catalog; the other views have their own page header
+    $isCatalog = $Category -notin @($script:storeLocalCategoryLabel, $script:storeInstalledCategoryLabel, $script:storeUpdatesCategoryLabel)
+    $storeHeader.Visibility = if ($isCatalog) { "Visible" } else { "Collapsed" }
+    $storePageTitle.Text    = $Category
+
     switch ($Category) {
         $script:storeLocalCategoryLabel {
             if ($pkgSectionLocal) { $pkgSectionLocal.Visibility = "Visible" }
@@ -2088,6 +2151,7 @@ function Show-StoreSearch {
     $storeCategoryArea.Visibility    = "Collapsed"
     if ($pkgSectionLocal) { $pkgSectionLocal.Visibility = "Collapsed" }
     $storeSearchArea.Visibility      = "Visible"
+    $storePageTitle.Text             = "Search results"
     $storeSearchCuratedPanel.Children.Clear()
     $storeSearchWingetPanel.Children.Clear()
     $storeSearchWingetStatus.Visibility = "Collapsed"

@@ -137,18 +137,10 @@ function script:Apply-Theme {
 
 # Highlight the active mode button + paint/ring the accent swatches.
 function script:Update-ThemePickerUI {
+    # Mode is a segmented control (RadioButtons); the style paints the checked one
     foreach ($m in @("System","Light","Dark")) {
         $btn = Find "Mode$m"
-        if ($btn) {
-            if ($m -eq $script:themeMode) {
-                $btn.BorderBrush = $window.Resources["AccentBrush"]
-                $btn.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, "FgBrush")
-            } else {
-                $btn.BorderBrush = $window.Resources["BorderStrongBrush"]
-                $btn.Background = [System.Windows.Media.Brushes]::Transparent
-                $btn.SetResourceReference([System.Windows.Controls.Control]::ForegroundProperty, "MutedText")
-            }
-        }
+        if ($btn) { $btn.IsChecked = ($m -eq $script:themeMode) }
     }
 
     $mode = Resolve-ThemeMode $script:themeMode
@@ -538,14 +530,18 @@ function Build-TabVisibilityList {
     if (-not $list -or -not $tc) { return }
     $list.Children.Clear()
 
+    $first = $true
     foreach ($item in $tc.Items) {
         $header = [string]$item.Header
         if ($header -in "Settings", "Home") { continue }
 
-        # Settings row: flush, no divider (spacing separates rows), toggle switch
+        # Settings row inside the card: hairline above every row but the first, toggle switch
         $row = New-Object System.Windows.Controls.Border
         $row.Background      = [System.Windows.Media.Brushes]::Transparent
-        $row.Padding         = [System.Windows.Thickness]::new(0, 5, 0, 5)
+        $row.Padding         = [System.Windows.Thickness]::new(14, 9, 14, 9)
+        $row.BorderThickness = [System.Windows.Thickness]::new(0, $(if ($first) { 0 } else { 1 }), 0, 0)
+        $row.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+        $first = $false
         $row.Cursor          = [System.Windows.Input.Cursors]::Hand
         $row.Add_MouseEnter({ $this.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "HoverSurfaceBrush") })
         $row.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
@@ -557,8 +553,7 @@ function Build-TabVisibilityList {
 
         $label                   = New-Object System.Windows.Controls.TextBlock
         $label.Text              = $header
-        $label.FontSize          = 12
-        $label.FontWeight        = [System.Windows.FontWeights]::SemiBold
+        $label.FontSize          = 13
         $label.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $label.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
         [System.Windows.Controls.Grid]::SetColumn($label, 0)
@@ -705,8 +700,7 @@ foreach ($presetName in @($script:AccentPresets.Keys)) {
     $script:useDevBranch = $true
     Save-Settings
     if ($selfUpdateStatusText) {
-        $selfUpdateStatusText.Text       = "Pre-releases included - check again"
-        $selfUpdateStatusText.Foreground = $window.Resources["MutedText"]
+        Set-SelfUpdateStatus "Pre-releases included. Check again." "MutedText"
         if ($btnInstallSelfUpdate) { $btnInstallSelfUpdate.Visibility = "Collapsed" }
     }
 })
@@ -714,8 +708,7 @@ foreach ($presetName in @($script:AccentPresets.Keys)) {
     $script:useDevBranch = $false
     Save-Settings
     if ($selfUpdateStatusText) {
-        $selfUpdateStatusText.Text       = "Pre-releases excluded - check again"
-        $selfUpdateStatusText.Foreground = $window.Resources["MutedText"]
+        Set-SelfUpdateStatus "Pre-releases excluded. Check again." "MutedText"
         if ($btnInstallSelfUpdate) { $btnInstallSelfUpdate.Visibility = "Collapsed" }
     }
 })
@@ -884,7 +877,7 @@ $script:latestVersion = $null
 
 function Set-SelfUpdateStatus([string]$Text, [string]$BrushKey) {
     $selfUpdateStatusText.Text       = $Text
-    $selfUpdateStatusText.Foreground = $window.Resources[$BrushKey]
+    $selfUpdateStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $BrushKey)
 }
 
 # ── Where updates come from ──────────────────────────────────────
@@ -1218,20 +1211,24 @@ function Render-Changelog {
         $empty = New-Object System.Windows.Controls.TextBlock
         $empty.Text       = "No changelog available."
         $empty.FontSize   = 12
+        $empty.Margin     = [System.Windows.Thickness]::new(14, 12, 14, 12)
+
         $empty.TextWrapping = "Wrap"
         $empty.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
         $panel.Children.Add($empty) | Out-Null
         return
     }
 
+    $first = $true
     foreach ($entry in @($entries)) {
         $card = New-Object System.Windows.Controls.Border
-        # cy-design divided list: one flush entry per release, hairline between.
+        # Divided list inside the Changelog card: one entry per release, hairline between.
         $card.Background = [System.Windows.Media.Brushes]::Transparent
         $card.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-        $card.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+        $card.BorderThickness = [System.Windows.Thickness]::new(0, $(if ($first) { 0 } else { 1 }), 0, 0)
+        $first = $false
         $card.CornerRadius    = [System.Windows.CornerRadius]::new(0)
-        $card.Padding         = [System.Windows.Thickness]::new(2, 12, 2, 12)
+        $card.Padding         = [System.Windows.Thickness]::new(14, 12, 14, 12)
         $card.Margin          = [System.Windows.Thickness]::new(0)
 
         $stack = New-Object System.Windows.Controls.StackPanel

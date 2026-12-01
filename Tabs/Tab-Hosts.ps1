@@ -10,7 +10,6 @@
 $hostsPath         = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
 $hostsEntriesPanel = Find "HostsEntriesPanel"
 $hostsStatusText   = Find "HostsStatusText"
-$hostsAddPanel     = Find "HostsAddPanel"
 $hostsNewIP        = Find "HostsNewIP"
 $hostsNewHost      = Find "HostsNewHost"
 $hostsNewComment   = Find "HostsNewComment"
@@ -102,16 +101,15 @@ function ConvertTo-HostsFileLines {
 function New-HostsRow {
     param($Entry, [bool]$Alternate = $false)
 
-    # cy-design divided list: flush row, hairline bottom divider (no zebra fill).
+    # Table row: hairline bottom divider, columns match the header in Scy.xaml
     $border = New-Object System.Windows.Controls.Border
     $border.Background      = [System.Windows.Media.Brushes]::Transparent
     $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
     $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-    $border.Padding         = [System.Windows.Thickness]::new(14, 9, 14, 9)
-    $border.Margin          = [System.Windows.Thickness]::new(0)
+    $border.Padding         = [System.Windows.Thickness]::new(12, 7, 12, 7)
 
     $grid = New-Object System.Windows.Controls.Grid
-    foreach ($spec in @(50, 150, "star", "star", 40)) {
+    foreach ($spec in @(60, 170, "star", "star", 36)) {
         $cd = New-Object System.Windows.Controls.ColumnDefinition
         $cd.Width = switch ($spec) {
             "star" { New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) }
@@ -119,6 +117,7 @@ function New-HostsRow {
         }
         $grid.ColumnDefinitions.Add($cd)
     }
+    $cellMargin = [System.Windows.Thickness]::new(8, 0, 0, 0)
 
     # Col 0 - toggle
     $cb = New-Object System.Windows.Controls.CheckBox
@@ -134,36 +133,42 @@ function New-HostsRow {
     $ipText                   = New-Object System.Windows.Controls.TextBlock
     $ipText.Text              = $Entry.IP
     $ipText.FontSize          = 12
+    $ipText.Margin            = $cellMargin
+    $ipText.TextTrimming      = "CharacterEllipsis"
     $ipText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-    $ipText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+    $ipText.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont")
+    $ipText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
     [System.Windows.Controls.Grid]::SetColumn($ipText, 1)
 
-    # Col 2 - hostname
+    # Col 2 - host name(s)
     $hostText                   = New-Object System.Windows.Controls.TextBlock
     $hostText.Text              = $Entry.Host
     $hostText.FontSize          = 12
+    $hostText.Margin            = $cellMargin
+    $hostText.TextTrimming      = "CharacterEllipsis"
+    $hostText.ToolTip           = $Entry.Host
     $hostText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $hostText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
     [System.Windows.Controls.Grid]::SetColumn($hostText, 2)
 
     # Col 3 - comment
     $commentText                   = New-Object System.Windows.Controls.TextBlock
-    $commentText.Text              = if ($Entry.Comment) { "# $($Entry.Comment)" } else { "" }
-    $commentText.FontSize          = 11
+    $commentText.Text              = $Entry.Comment
+    $commentText.FontSize          = 12
+    $commentText.Margin            = $cellMargin
+    $commentText.TextTrimming      = "CharacterEllipsis"
     $commentText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $commentText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
     [System.Windows.Controls.Grid]::SetColumn($commentText, 3)
 
     $rowRef = [PSCustomObject]@{ Entry = $Entry; Border = $border }
 
-    # Col 4 - remove button (the right-click menu below does the same)
-    $removeBtn          = New-Object System.Windows.Controls.Button
-    $removeBtn.Content  = [char]0x2715
-    $removeBtn.Style    = $window.Resources["SecondaryButton"]
-    $removeBtn.FontSize = 11
-    $removeBtn.Padding  = [System.Windows.Thickness]::new(0)
-    $removeBtn.Width    = 26
-    $removeBtn.Height   = 24
+    # Col 4 - remove icon button (the right-click menu below does the same)
+    $removeBtn            = New-Object System.Windows.Controls.Button
+    $removeBtn.Content    = [string][char]0xE711
+    $removeBtn.FontFamily = [System.Windows.Media.FontFamily]::new("Segoe MDL2 Assets")
+    $removeBtn.Style      = $window.Resources["CopyButton"]
+    $removeBtn.FontSize   = 11
     $removeBtn.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
     $removeBtn.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $removeBtn.ToolTip  = "Remove entry (takes effect when you save)"
@@ -195,12 +200,22 @@ function Remove-HostsEntry {
     $script:hostsEntries.Remove($Row.Entry) | Out-Null
     $script:hostsLines.Remove($Row.Entry)   | Out-Null
     $hostsEntriesPanel.Children.Remove($Row.Border)
+    if ($script:hostsEntries.Count -eq 0) { Add-HostsEmptyRow }
     $script:hostsDirty = $true
     $hostsStatusText.Text = "$($script:hostsEntries.Count) entries  (unsaved)"
     $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "WarningBrush")
 }
 
 # -- Rebuild the entries panel ------------------------------------
+function Add-HostsEmptyRow {
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = "No entries yet. Add one above, then save."
+    $tb.FontSize = 12
+    $tb.Margin = [System.Windows.Thickness]::new(12, 10, 12, 10)
+    $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+    $hostsEntriesPanel.Children.Add($tb) | Out-Null
+}
+
 function Refresh-HostsPanel {
     $hostsEntriesPanel.Children.Clear()
     $alt = $false
@@ -208,6 +223,7 @@ function Refresh-HostsPanel {
         $hostsEntriesPanel.Children.Add((New-HostsRow -Entry $entry -Alternate $alt)) | Out-Null
         $alt = !$alt
     }
+    if ($script:hostsEntries.Count -eq 0) { Add-HostsEmptyRow }
     $hostsStatusText.Text = "$($script:hostsEntries.Count) entries"
     $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
 }
@@ -275,8 +291,13 @@ $hostsNewComment.Add_LostFocus({ if (-not $hostsNewComment.Text) { (Find "HostsN
 })
 (Find "BtnHostsSave").Add_Click({   Save-HostsFile    })
 
-(Find "BtnHostsAddEntry").Add_Click({
-    $hostsAddPanel.Visibility = if ($hostsAddPanel.Visibility -eq "Collapsed") { "Visible" } else { "Collapsed" }
+# Notepad opens read-only in effect unless Scy (and so Notepad) runs as administrator
+(Find "BtnHostsNotepad").Add_Click({
+    try { Start-Process notepad.exe -ArgumentList "`"$hostsPath`"" -ErrorAction Stop }
+    catch {
+        $hostsStatusText.Text = "Couldn't open Notepad: $($_.Exception.Message)"
+        $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
+    }
 })
 
 (Find "BtnHostsConfirmAdd").Add_Click({
@@ -308,14 +329,21 @@ $hostsNewComment.Add_LostFocus({ if (-not $hostsNewComment.Text) { (Find "HostsN
     (Find "HostsNewIPPlaceholder").Visibility      = "Visible"
     (Find "HostsNewHostPlaceholder").Visibility    = "Visible"
     (Find "HostsNewCommentPlaceholder").Visibility = "Visible"
-    $hostsAddPanel.Visibility = "Collapsed"
 
     Refresh-HostsPanel
     $hostsStatusText.Text = "$($script:hostsEntries.Count) entries  (unsaved)"
     $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "WarningBrush")
 })
 
-(Find "BtnHostsCancelAdd").Add_Click({ $hostsAddPanel.Visibility = "Collapsed" })
+# Enter in any add field adds the entry
+foreach ($box in @($hostsNewIP, $hostsNewHost, $hostsNewComment)) {
+    $box.Add_KeyDown({
+        param($s, $e)
+        if ($e.Key -eq [System.Windows.Input.Key]::Return) {
+            (Find "BtnHostsConfirmAdd").RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        }
+    })
+}
 
 # -- Initial load -------------------------------------------------
 # Deferred to first Network-tab visit (Invoke-ScyTabInit in Scy.ps1).

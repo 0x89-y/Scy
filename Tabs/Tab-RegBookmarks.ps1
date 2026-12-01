@@ -103,16 +103,10 @@ function Render-RegBookmarks {
     $allGroups = Get-AllRegBookmarkGroups
     $script:regGroupOrder = @($allGroups)
 
-    # "Show hidden (N)" link (Get-ShowHiddenLabel etc. live in Tab-Shortcuts.ps1);
-    # rebuilt with the list, so it needs no XAML.
+    # "Show hidden (N)" link in the card header (created once, below this function)
     $hiddenCount = @($script:regBookmarks | Where-Object { $_.IsHidden }).Count
     if ($hiddenCount -eq 0) { $script:showHiddenRegBookmarks = $false }
-    $hiddenLink = New-ShowHiddenLink -Margin ([System.Windows.Thickness]::new(0, 0, 0, 8)) -OnClick {
-        $script:showHiddenRegBookmarks = -not $script:showHiddenRegBookmarks
-        Render-RegBookmarks
-    }
-    Update-ShowHiddenLink $hiddenLink $hiddenCount $script:regBookmarks.Count ([bool]$script:showHiddenRegBookmarks)
-    $parentPanel.Children.Add($hiddenLink) | Out-Null
+    Update-ShowHiddenLink $script:regHiddenLink $hiddenCount $script:regBookmarks.Count ([bool]$script:showHiddenRegBookmarks)
 
     # Organize bookmarks by section (hidden ones only while "Show hidden" is on)
     $sections = [ordered]@{}
@@ -128,11 +122,11 @@ function Render-RegBookmarks {
     # Empty state: only when nothing exists - "everything is hidden" is the link above
     if ($script:regBookmarks.Count -eq 0) {
         $emptyBlock              = New-Object System.Windows.Controls.TextBlock
-        $emptyBlock.Text         = 'No bookmarks yet. Click "+ Add bookmark" to create one.'
+        $emptyBlock.Text         = 'No bookmarks yet. Use "+ Add" to save a registry key.'
         $emptyBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-        $emptyBlock.FontSize     = 13
+        $emptyBlock.FontSize     = 12
         $emptyBlock.TextWrapping = [System.Windows.TextWrapping]::Wrap
-        $emptyBlock.Margin       = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $emptyBlock.Margin       = [System.Windows.Thickness]::new(14, 14, 14, 15)
         $parentPanel.Children.Add($emptyBlock) | Out-Null
         return
     }
@@ -160,7 +154,7 @@ function Render-RegBookmarks {
             $row.CornerRadius = [System.Windows.CornerRadius]::new(0)
             $row.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
             $row.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-            $row.Padding      = [System.Windows.Thickness]::new(24, 9, 24, 9)
+            $row.Padding      = [System.Windows.Thickness]::new(14, 8, 14, 8)
             $row.Margin       = [System.Windows.Thickness]::new(0)
             $row.Cursor       = [System.Windows.Input.Cursors]::Hand
             $row.Background    = [System.Windows.Media.Brushes]::Transparent
@@ -181,6 +175,9 @@ function Render-RegBookmarks {
             $pathBlock.Text       = $bookmark.Path
             $pathBlock.FontSize   = 11
             $pathBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+            $pathBlock.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont")
+            $pathBlock.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+            $pathBlock.ToolTip    = $bookmark.Path
             $pathBlock.Margin     = [System.Windows.Thickness]::new(0, 2, 0, 0)
             $leftStack.Children.Add($pathBlock) | Out-Null
 
@@ -278,10 +275,28 @@ function Render-RegBookmarks {
         $parentPanel.Children.Add($border) | Out-Null
     }
 
+    # Shown by the search box when nothing matches
+    $script:regNoMatch = New-Object System.Windows.Controls.TextBlock
+    $script:regNoMatch.Text       = "No bookmarks match your search."
+    $script:regNoMatch.FontSize   = 12
+    $script:regNoMatch.Margin     = [System.Windows.Thickness]::new(14, 14, 14, 15)
+    $script:regNoMatch.Visibility = "Collapsed"
+    $script:regNoMatch.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+    $parentPanel.Children.Add($script:regNoMatch) | Out-Null
+
     Refresh-RegBookmarkGroupBox
     Apply-RegGroupFilter
     if (Get-Command Build-BookmarksRail -ErrorAction SilentlyContinue) { Build-BookmarksRail }
 }
+
+# "Show hidden (N)" on the right of the list card's header (New-ShowHiddenLink is in Tab-Shortcuts.ps1)
+$script:regHiddenLink = New-ShowHiddenLink -Margin ([System.Windows.Thickness]::new(12, 0, 0, 0)) -OnClick {
+    $script:showHiddenRegBookmarks = -not $script:showHiddenRegBookmarks
+    Render-RegBookmarks
+}
+$script:regHiddenLink.VerticalAlignment = "Center"
+[System.Windows.Controls.DockPanel]::SetDock($script:regHiddenLink, [System.Windows.Controls.Dock]::Right)
+(Find "RegBookmarkCardHeader").Children.Insert(0, $script:regHiddenLink)
 
 # ── Registry group filtering (driven by the Bookmarks rail) ──────
 function Get-RegGroupCounts {
@@ -305,6 +320,8 @@ function Apply-RegGroupFilter {
             $el.Border.Visibility = if ($group -eq "All" -or $secName -eq $group) { "Visible" } else { "Collapsed" }
         }
     }
+    $title = Find "RegBookmarkCardTitle"
+    if ($title) { $title.Text = if ($group -eq "All") { "All bookmarks" } else { $group } }
 }
 
 function Set-RegGroupFilter {
@@ -449,6 +466,7 @@ $script:regBookmarkSearchClear = Find "RegBookmarkSearchClear"
     (Find "RegBookmarkSearchPlaceholder").Visibility = if ($query -eq "") { "Visible" } else { "Collapsed" }
     $script:regBookmarkSearchClear.Visibility = if ($query -ne "") { "Visible" } else { "Collapsed" }
 
+    $anyHit = $false
     foreach ($secName in $script:regBookmarkSectionElements.Keys) {
         $el = $script:regBookmarkSectionElements[$secName]
         $anyVisible = $false
@@ -459,7 +477,11 @@ $script:regBookmarkSearchClear = Find "RegBookmarkSearchClear"
             if ($visible) { $anyVisible = $true }
         }
         $el.Border.Visibility = if ($anyVisible) { "Visible" } else { "Collapsed" }
+        if ($anyVisible) { $anyHit = $true }
     }
+    if ($script:regNoMatch) { $script:regNoMatch.Visibility = if ($query -and -not $anyHit -and $script:regBookmarks.Count) { "Visible" } else { "Collapsed" } }
+    # Clearing the box hands control back to the rail's group
+    if (-not $query) { Apply-RegGroupFilter }
 })
 
 $script:regBookmarkSearchClear.Add_Click({

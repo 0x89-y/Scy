@@ -10,9 +10,19 @@ $btnClean         = Find "BtnClean"
 $cleanupProgressBorder = Find "CleanupProgressBorder"
 $cleanupProgressBar    = Find "CleanupProgressBar"
 $cleanupProgressLabel  = Find "CleanupProgressLabel"
+$cleanTotalLabel  = Find "CleanTotalLabel"
+$cleanTableHeader = Find "CleanTableHeader"
+$cleanSizeHeader  = Find "CleanSizeHeader"
 
 $script:cleanScanData    = $null
 $script:cleanCheckboxes  = @{}
+
+# One primary at a time: Scan until a scan has results, then Clean selected
+function Set-CleanPrimary {
+    param([bool]$Clean)
+    $btnClean.Style = $window.Resources[$(if ($Clean) { "ActionButton" } else { "SecondaryButton" })]
+    $btnScan.Style  = $window.Resources[$(if ($Clean) { "SecondaryButton" } else { "ActionButton" })]
+}
 
 function Format-Size {
     param([long]$Bytes)
@@ -94,75 +104,26 @@ function Update-CleanTotal {
             $total += $script:cleanScanData[$label].SizeBytes
         }
     }
+    $cleanTotalLabel.Text     = "Selected"
     $cleanTempTotal.Text      = if ($total -gt 0) { Format-Size $total } else { "0 B" }
     $cleanTempStatus.Text     = "Found $(Format-Size $total) to free"
 }
 
+# Table row: checkbox | location | size (MonoFont, right-aligned); same columns as CleanTableHeader
 function New-PathRow {
-    param([string]$Label, [long]$SizeBytes, [bool]$Alternate, [bool]$IsPreview, [bool]$ShowCheckbox = $false)
-
-    $border              = New-Object System.Windows.Controls.Border
-    $border.Background   = [System.Windows.Media.Brushes]::Transparent
-    $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-    $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-    $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-    $border.Padding      = [System.Windows.Thickness]::new(4, 9, 4, 9)
-    $border.Margin       = [System.Windows.Thickness]::new(0)
-
-    $grid = New-Object System.Windows.Controls.Grid
-
-    $pathBlock              = New-Object System.Windows.Controls.TextBlock
-    $pathBlock.Text         = $Label
-    $pathBlock.FontSize     = 12
-    $pathBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-    $pathBlock.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
-    $pathBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-
-    $sizeText  = if ($SizeBytes -gt 0) { Format-Size $SizeBytes } else { "-" }
-    $sizeColorKey = if ($SizeBytes -gt 0) {
-        if ($IsPreview) { "AccentBrush" } else { "FgBrush" }
-    } else { "MutedText" }
-
-    $sizeBlock            = New-Object System.Windows.Controls.TextBlock
-    $sizeBlock.Text       = $sizeText
-    $sizeBlock.FontSize   = 12
-    $sizeBlock.FontWeight = [System.Windows.FontWeights]::SemiBold
-    $sizeBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $sizeColorKey)
-    $sizeBlock.Margin     = [System.Windows.Thickness]::new(16, 0, 0, 0)
-    $sizeBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-
+    param([string]$Label, [long]$SizeBytes, [switch]$ShowCheckbox)
+    $cb = $null
     if ($ShowCheckbox) {
-        $col0 = New-Object System.Windows.Controls.ColumnDefinition; $col0.Width = [System.Windows.GridLength]::Auto
-        $col1 = New-Object System.Windows.Controls.ColumnDefinition; $col1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        $col2 = New-Object System.Windows.Controls.ColumnDefinition; $col2.Width = [System.Windows.GridLength]::Auto
-        $grid.ColumnDefinitions.Add($col0)
-        $grid.ColumnDefinitions.Add($col1)
-        $grid.ColumnDefinitions.Add($col2)
-
-        $cb               = New-Object System.Windows.Controls.CheckBox
-        $cb.IsChecked     = $true
-        $cb.Style         = $window.Resources["CleanCheckBox"]
-        $cb.Margin        = [System.Windows.Thickness]::new(0, 0, 10, 0)
-        $cb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $cb           = New-Object System.Windows.Controls.CheckBox
+        $cb.IsChecked = $true
+        $cb.Style     = $window.Resources["CleanCheckBox"]
         $cb.Add_Click({ Update-CleanTotal; Save-CleanTargetSelection })
-        [System.Windows.Controls.Grid]::SetColumn($cb,        0)
-        [System.Windows.Controls.Grid]::SetColumn($pathBlock, 1)
-        [System.Windows.Controls.Grid]::SetColumn($sizeBlock, 2)
         $script:cleanCheckboxes[$Label] = $cb
-        $grid.Children.Add($cb) | Out-Null
-    } else {
-        $col0 = New-Object System.Windows.Controls.ColumnDefinition; $col0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-        $col1 = New-Object System.Windows.Controls.ColumnDefinition; $col1.Width = [System.Windows.GridLength]::Auto
-        $grid.ColumnDefinitions.Add($col0)
-        $grid.ColumnDefinitions.Add($col1)
-        [System.Windows.Controls.Grid]::SetColumn($pathBlock, 0)
-        [System.Windows.Controls.Grid]::SetColumn($sizeBlock, 1)
     }
-
-    $grid.Children.Add($pathBlock) | Out-Null
-    $grid.Children.Add($sizeBlock) | Out-Null
-    $border.Child = $grid
-    return $border
+    $name = New-SysText $Label
+    $size = New-SysText $(if ($SizeBytes -gt 0) { Format-Size $SizeBytes } else { "-" }) $(if ($SizeBytes -gt 0) { "FgBrush" } else { "MutedText" }) -Mono
+    $size.TextAlignment = "Right"
+    return New-SysTableRow @($cb, $name, $size) @(26, "*", 100)
 }
 
 function Save-CleanTargetSelection {
@@ -184,8 +145,7 @@ $btnScan.Add_Click({
     Update-RecycleBinSize
 
     Set-BusyStatus "Scanning..."
-    $cleanTempStatus.Text       = "Scanning..."
-    $cleanTempStatus.Foreground = $window.Resources["MutedText"]
+    Set-SysText $cleanTempStatus "Scanning..."
     $btnScan.IsEnabled = $false
 
     $targets = Get-CleanTargets
@@ -199,8 +159,7 @@ $btnScan.Add_Click({
         Hide-ScyProgress $cleanupProgressBorder $cleanupProgressBar
 
         if ($err) {
-            $cleanTempStatus.Text       = "Scan failed: $err"
-            $cleanTempStatus.Foreground = $window.Resources["DangerBrush"]
+            Set-SysText $cleanTempStatus "Scan failed: $err" "DangerBrush"
             Set-ReadyStatus
             return
         }
@@ -209,11 +168,12 @@ $btnScan.Add_Click({
         $script:cleanCheckboxes = @{}
 
         $cleanTempRows.Children.Clear()
-        $i = 0
         foreach ($label in $scanData.Keys) {
-            $cleanTempRows.Children.Add((New-PathRow $label $scanData[$label].SizeBytes ($i % 2 -eq 0) $true $true)) | Out-Null
-            $i++
+            $cleanTempRows.Children.Add((New-PathRow $label $scanData[$label].SizeBytes -ShowCheckbox)) | Out-Null
         }
+        Close-SysRows $cleanTempRows
+        $cleanSizeHeader.Text        = "Size"
+        $cleanTableHeader.Visibility = "Visible"
 
         if ($script:rememberCleanTargets -and $script:cleanTargetSelection.Count -gt 0) {
             foreach ($label in $script:cleanCheckboxes.Keys) {
@@ -233,6 +193,7 @@ $btnScan.Add_Click({
         }
 
         $btnClean.IsEnabled = $true
+        Set-CleanPrimary $true
 
         Set-ReadyStatus
     }
@@ -298,8 +259,7 @@ $btnClean.Add_Click({
     # Windows Update cache: the job stops wuauserv/BITS while deleting and restarts them.
 
     Set-BusyStatus "Cleaning..."
-    $cleanTempStatus.Text       = "Cleaning..."
-    $cleanTempStatus.Foreground = $window.Resources["MutedText"]
+    Set-SysText $cleanTempStatus "Cleaning..."
     $btnClean.IsEnabled = $false
     $btnScan.IsEnabled  = $false
 
@@ -340,11 +300,11 @@ $btnClean.Add_Click({
     $onDone = {
         param($result, $err)
         $btnScan.IsEnabled = $true
+        Set-CleanPrimary $false
         Hide-ScyProgress $cleanupProgressBorder $cleanupProgressBar
 
         if ($err) {
-            $cleanTempStatus.Text       = "Cleanup failed: $err"
-            $cleanTempStatus.Foreground = $window.Resources["DangerBrush"]
+            Set-SysText $cleanTempStatus "Cleanup failed: $err" "DangerBrush"
             Set-ReadyStatus
             return
         }
@@ -357,11 +317,11 @@ $btnClean.Add_Click({
         $notRemoved = @()
         foreach ($item in $result) {
             if ($item.Skip) {
-                $cleanTempRows.Children.Add((New-PathRow $item.Label 0L $item.Alternate $false $false)) | Out-Null
+                $cleanTempRows.Children.Add((New-PathRow $item.Label 0L)) | Out-Null
             } else {
                 $totalFreed += $item.Freed
                 $remaining  += [Math]::Max(0L, [long]$item.SizeBytes - $item.Freed)
-                $row = New-PathRow $item.Label $item.Freed $item.Alternate $false $false
+                $row = New-PathRow $item.Label $item.Freed
                 if ($item.Remained) {
                     $notRemoved += $item.Label
                     $row.ToolTip = "Could not be fully removed" + $(if ($item.Note) { " ($($item.Note))" } else { "" })
@@ -377,12 +337,15 @@ $btnClean.Add_Click({
             }
         }
 
+        Close-SysRows $cleanTempRows
+        $cleanSizeHeader.Text       = "Freed"
+        $cleanTotalLabel.Text       = "Freed"
         $cleanTempTotal.Text        = Format-Size $totalFreed
         $cleanTempTotal.Visibility  = "Visible"
-        $cleanTempStatus.Text       = "Freed $(Format-Size $totalFreed)" +
+        Set-SysText $cleanTempStatus ("Freed $(Format-Size $totalFreed)" +
                                       $(if ($notRemoved.Count -gt 0) { " - $($notRemoved -join ', ') could not be fully removed" }
-                                        elseif ($inUse -gt 0) { " - some files were in use and skipped" } else { "" })
-        $cleanTempStatus.Foreground = $window.Resources[$(if ($notRemoved.Count -gt 0) { "WarningBrush" } else { "SuccessBrush" })]
+                                        elseif ($inUse -gt 0) { " - some files were in use and skipped" } else { "" })) `
+                    $(if ($notRemoved.Count -gt 0) { "WarningBrush" } else { "SuccessBrush" })
         if (Get-Command Set-ScyHomeFact -ErrorAction SilentlyContinue) { Set-ScyHomeFact -Key "cleanup" -Value @{ Bytes = [long]$remaining } }
         if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
             Add-ScyHomeRecent -Title "Cleanup" -Detail "Freed $(Format-Size $totalFreed)" -Kind $(if ($notRemoved.Count -gt 0) { "warn" } else { "ok" })
@@ -515,8 +478,8 @@ $btnEmptyRecycleBin.Add_Click({
     if ($confirm -ne "Yes") { return }
 
     Set-BusyStatus "Emptying..."
-    $recycleBinStatus.Text      = "Emptying..."
-    $recycleBinStatus.Foreground = $window.Resources["MutedText"]
+    Set-SysText $recycleBinStatus "Emptying..."
+    $recycleBinResult.Visibility  = "Collapsed"
     $btnEmptyRecycleBin.IsEnabled = $false
 
     $onDone = {
@@ -524,15 +487,11 @@ $btnEmptyRecycleBin.Add_Click({
         $btnEmptyRecycleBin.IsEnabled = $true
 
         if ($err) {
-            $recycleBinStatus.Text       = "Failed: $err"
-            $recycleBinStatus.Foreground = $window.Resources["DangerBrush"]
-            $recycleBinResult.Text       = [char]0x2716
-            $recycleBinResult.Foreground = $window.Resources["DangerBrush"]
+            Set-SysText $recycleBinStatus "Failed: $err" "DangerBrush"
+            Set-SysText $recycleBinResult ([string][char]0x2716) "DangerBrush"
         } else {
-            $recycleBinStatus.Text       = if ($result -eq "Empty") { "Already empty" } else { "Emptied successfully" }
-            $recycleBinStatus.Foreground = $window.Resources["SuccessBrush"]
-            $recycleBinResult.Text       = [char]0x2714
-            $recycleBinResult.Foreground = $window.Resources["SuccessBrush"]
+            Set-SysText $recycleBinStatus $(if ($result -eq "Empty") { "Already empty" } else { "Emptied successfully" }) "SuccessBrush"
+            Set-SysText $recycleBinResult ([string][char]0x2714) "SuccessBrush"
             $recycleBinSize.Text         = "0 B"
         }
         $recycleBinResult.Visibility = "Visible"

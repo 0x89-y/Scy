@@ -13,6 +13,9 @@ $btnExportScan       = Find "BtnExportScan"
 $btnExport           = Find "BtnExport"
 $btnExportCopy       = Find "BtnExportCopy"
 
+# Row column widths; the header in Scy.xaml (PkgListBorder) uses the same
+$script:installedColumns = @(25, "3*", "2*", "1.5*", "1*")
+
 # Store scan results on the panel's Tag so they survive across runspace boundaries
 # Tag = @{ Software = [array]; Rows = [arraylist] }
 $exportResultsPanel.Tag = @{ Software = @(); Rows = @() }
@@ -38,6 +41,7 @@ $exportFilterBox.Add_TextChanged({
         if ($show) { $visible++ }
     }
     $total = $tagData.Rows.Count
+    (Find "ExportFilterEmpty").Visibility = if ($total -gt 0 -and $visible -eq 0) { "Visible" } else { "Collapsed" }
     if ($total -gt 0 -and $q -ne '') {
         $exportFilterCount.Text = "$visible of $total shown"
     } else {
@@ -66,7 +70,10 @@ function Update-UninstallSelectionCount {
 $btnExportScan.Add_Click({
     Set-BusyStatus "Scanning installed apps..."
     $exportResultsPanel.Children.Clear()
+    $exportResultsPanel.Children.Add((New-AppsEmptyText "Scanning winget and the registry...")) | Out-Null
+    (Find "ExportFilterEmpty").Visibility = "Collapsed"
     $exportStatus.Text = "Scanning..."
+    $exportSummary.Text = ""
     $exportResultsPanel.Tag = @{ Software = @(); Rows = @() }
     # Rows are rebuilt below; drop the old uninstall registrations
     $script:uninstallItems.Clear()
@@ -195,48 +202,17 @@ $btnExportScan.Add_Click({
         } `
         -OnComplete {
             param($result, $err, $ctx)
+            $exportResultsPanel.Children.Clear()
             if ($err) {
-                $exportStatus.Text = "Scan failed: $($err.Exception.Message)"
+                $exportStatus.Text = "Scan failed"
+                $exportResultsPanel.Children.Add((New-AppsEmptyText "Couldn't scan installed apps: $($err.Exception.Message)" "DangerBrush")) | Out-Null
                 Set-ReadyStatus
                 return
             }
-
-            $exportResultsPanel.Children.Clear()
-
-            # Header row
-            $hdr = New-Object System.Windows.Controls.Border
-            $hdr.Padding = [System.Windows.Thickness]::new(10, 8, 10, 8)
-            $hdr.Margin  = [System.Windows.Thickness]::new(0, 0, 0, 4)
-
-            $hGrid = New-Object System.Windows.Controls.Grid
-            $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = New-Object System.Windows.GridLength(3, [System.Windows.GridUnitType]::Star)
-            $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = New-Object System.Windows.GridLength(2, [System.Windows.GridUnitType]::Star)
-            $hc2 = New-Object System.Windows.Controls.ColumnDefinition; $hc2.Width = New-Object System.Windows.GridLength(1.5, [System.Windows.GridUnitType]::Star)
-            $hc3 = New-Object System.Windows.Controls.ColumnDefinition; $hc3.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-            # Spacer column matching the row checkbox
-            $hcChk = New-Object System.Windows.Controls.ColumnDefinition; $hcChk.Width = [System.Windows.GridLength]::Auto
-            $hGrid.ColumnDefinitions.Add($hcChk)
-            $hGrid.ColumnDefinitions.Add($hc0); $hGrid.ColumnDefinitions.Add($hc1)
-            $hGrid.ColumnDefinitions.Add($hc2); $hGrid.ColumnDefinitions.Add($hc3)
-
-            $hSpacer = New-Object System.Windows.Controls.Border
-            $hSpacer.Width = 25   # checkbox (15) + its 10px right margin
-            [System.Windows.Controls.Grid]::SetColumn($hSpacer, 0)
-            $hGrid.Children.Add($hSpacer) | Out-Null
-
-            foreach ($colDef in @(
-                @{ T = "Name"; C = 1 }, @{ T = "Publisher"; C = 2 },
-                @{ T = "Version"; C = 3 }, @{ T = "Source"; C = 4 }
-            )) {
-                $h = New-Object System.Windows.Controls.TextBlock
-                $h.Text = $colDef.T; $h.FontSize = 11; $h.FontWeight = "SemiBold"
-                $h.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                if ($colDef.C -gt 1) { $h.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0) }
-                [System.Windows.Controls.Grid]::SetColumn($h, $colDef.C)
-                $hGrid.Children.Add($h) | Out-Null
+            if (@($result.Sorted).Count -eq 0) {
+                $exportResultsPanel.Children.Add((New-AppsEmptyText "No installed apps found.")) | Out-Null
             }
-            $hdr.Child = $hGrid
-            $exportResultsPanel.Children.Add($hdr) | Out-Null
+            # (The column header is static in Scy.xaml.)
 
             # Each row costs ~12 New-Object; with several hundred apps, building
             # them all in this one dispatcher callback locks the UI for seconds.
@@ -265,25 +241,6 @@ function Invoke-ExportRenderBatch {
                 $app = $script:exportRows.Dequeue()
                 $batch++
 
-                $border = New-Object System.Windows.Controls.Border
-                $border.Background   = [System.Windows.Media.Brushes]::Transparent
-                $border.BorderBrush  = $window.Resources["BorderBrush"]
-                $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-                $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-                $border.Padding      = [System.Windows.Thickness]::new(4, 8, 4, 8)
-                $border.Margin       = [System.Windows.Thickness]::new(0)
-
-                $rGrid = New-Object System.Windows.Controls.Grid
-                # Column 0 is the uninstall checkbox (winget rows only)
-                $rcChk = New-Object System.Windows.Controls.ColumnDefinition; $rcChk.Width = [System.Windows.GridLength]::Auto
-                $rc0 = New-Object System.Windows.Controls.ColumnDefinition; $rc0.Width = New-Object System.Windows.GridLength(3, [System.Windows.GridUnitType]::Star)
-                $rc1 = New-Object System.Windows.Controls.ColumnDefinition; $rc1.Width = New-Object System.Windows.GridLength(2, [System.Windows.GridUnitType]::Star)
-                $rc2 = New-Object System.Windows.Controls.ColumnDefinition; $rc2.Width = New-Object System.Windows.GridLength(1.5, [System.Windows.GridUnitType]::Star)
-                $rc3 = New-Object System.Windows.Controls.ColumnDefinition; $rc3.Width = New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star)
-                $rGrid.ColumnDefinitions.Add($rcChk)
-                $rGrid.ColumnDefinitions.Add($rc0); $rGrid.ColumnDefinitions.Add($rc1)
-                $rGrid.ColumnDefinitions.Add($rc2); $rGrid.ColumnDefinitions.Add($rc3)
-
                 # Only winget-sourced apps can be uninstalled via winget; registry
                 # rows still appear (export needs them) but aren't selectable.
                 $isWinget = ($app.Source -eq "Winget")
@@ -292,7 +249,7 @@ function Invoke-ExportRenderBatch {
                 $chk = New-Object System.Windows.Controls.CheckBox
                 $chk.Style             = $window.Resources["CleanCheckBox"]
                 $chk.VerticalAlignment = "Center"
-                $chk.Margin            = [System.Windows.Thickness]::new(0, 0, 10, 0)
+                $chk.HorizontalAlignment = "Left"
                 $chk.IsEnabled         = $isWinget -and -not $isTruncated
                 if (-not $isWinget) {
                     $chk.Opacity = 0.35
@@ -302,37 +259,15 @@ function Invoke-ExportRenderBatch {
                     $chk.ToolTip = "winget shortened this app's ID - uninstall it from Windows Settings > Apps"
                 }
                 $chk.Add_Click({ Update-UninstallSelectionCount })
-                [System.Windows.Controls.Grid]::SetColumn($chk, 0)
-
-                $tName = New-Object System.Windows.Controls.TextBlock
-                $tName.Text = $app.Name; $tName.FontSize = 11; $tName.TextTrimming = "CharacterEllipsis"
-                $tName.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-                [System.Windows.Controls.Grid]::SetColumn($tName, 1)
 
                 $pub = if ($app.PSObject.Properties["Publisher"]) { $app.Publisher } else { "" }
-                $tPub = New-Object System.Windows.Controls.TextBlock
-                $tPub.Text = $pub; $tPub.FontSize = 11; $tPub.TextTrimming = "CharacterEllipsis"
-                $tPub.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
-                $tPub.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-                [System.Windows.Controls.Grid]::SetColumn($tPub, 2)
-
-                $tVer = New-Object System.Windows.Controls.TextBlock
-                $tVer.Text = $app.Version; $tVer.FontSize = 11
-                $tVer.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
-                $tVer.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-                [System.Windows.Controls.Grid]::SetColumn($tVer, 3)
-
                 $srcBrush = if ($app.Source -eq "Winget") { "AccentBrush" } else { "MutedText" }
-                $tSrc = New-Object System.Windows.Controls.TextBlock
-                $tSrc.Text = $app.Source; $tSrc.FontSize = 11
-                $tSrc.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
-                $tSrc.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $srcBrush)
-                [System.Windows.Controls.Grid]::SetColumn($tSrc, 4)
-
-                $rGrid.Children.Add($chk)   | Out-Null
-                $rGrid.Children.Add($tName) | Out-Null; $rGrid.Children.Add($tPub) | Out-Null
-                $rGrid.Children.Add($tVer)  | Out-Null; $rGrid.Children.Add($tSrc) | Out-Null
-                $border.Child = $rGrid
+                $tName = New-AppsText $app.Name
+                if ($app.Id) { $tName.ToolTip = $app.Id }
+                # Columns match the static header in Scy.xaml: checkbox | name | publisher | version | source
+                $border = New-AppsTableRow -Widths $script:installedColumns -Cells @(
+                    $chk, $tName, (New-AppsText $pub "MutedText"),
+                    (New-AppsText $app.Version -Mono), (New-AppsText $app.Source $srcBrush))
                 $exportResultsPanel.Children.Add($border) | Out-Null
 
                 $searchTag = "$($app.Name) $pub $($app.Version) $($app.Source)"
@@ -435,7 +370,7 @@ $btnExportCopy.Add_Click({
     $t.Interval = [TimeSpan]::FromSeconds(1.5)
     $t.Tag = $capturedCopyBtn
     $t.Add_Tick({
-        $args[0].Tag.Content = "Copy to clipboard"
+        $args[0].Tag.Content = "Copy"
         $args[0].Stop()
     })
     $t.Start()
@@ -450,74 +385,16 @@ $btnExportCopy.Add_Click({
 $uninstallResultsCard   = Find "UninstallResultsCard"
 $uninstallResultsPanel  = Find "UninstallResultsPanel"
 $uninstallResultsStatus = Find "UninstallResultsStatus"
-$uninstallResultsCount  = Find "UninstallResultsCount"
 
 $script:uninstallItems = [System.Collections.Generic.List[hashtable]]::new()
 
 
+# One uninstall result: name | id | status pill
 function New-ResultRow {
-    param([string]$Name, [string]$Id, [bool]$Success, [bool]$Alternate)
-
-    $accentKey = if ($Success) { "SuccessBrush" } else { "DangerBrush" }
-    $iconChar  = if ($Success)   { [char]0x2714 } else { [char]0x2716 }
-    $statusTxt = if ($Success)   { "removed" } else { "failed" }
-
-    # cy-design divided list: flush result row, hairline bottom divider.
-    $border = New-Object System.Windows.Controls.Border
-    $border.Background = [System.Windows.Media.Brushes]::Transparent
-    $border.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
-    $border.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
-    $border.CornerRadius = [System.Windows.CornerRadius]::new(0)
-    $border.Padding      = [System.Windows.Thickness]::new(4, 10, 4, 10)
-    $border.Margin       = [System.Windows.Thickness]::new(0)
-
-    $grid = New-Object System.Windows.Controls.Grid
-    $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
-    $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
-    $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
-    $c3 = New-Object System.Windows.Controls.ColumnDefinition; $c3.Width = [System.Windows.GridLength]::Auto
-    $grid.ColumnDefinitions.Add($c0); $grid.ColumnDefinitions.Add($c1)
-    $grid.ColumnDefinitions.Add($c2); $grid.ColumnDefinitions.Add($c3)
-
-    $icon                   = New-Object System.Windows.Controls.TextBlock
-    $icon.Text              = $iconChar
-    $icon.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $accentKey)
-    $icon.FontSize          = 13
-    $icon.Margin            = [System.Windows.Thickness]::new(0, 0, 12, 0)
-    $icon.VerticalAlignment = "Center"
-    [System.Windows.Controls.Grid]::SetColumn($icon, 0)
-
-    $nameBlock                   = New-Object System.Windows.Controls.TextBlock
-    $nameBlock.Text              = $Name
-    $nameBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-    $nameBlock.FontSize          = 12
-    $nameBlock.VerticalAlignment = "Center"
-    $nameBlock.TextTrimming      = "CharacterEllipsis"
-    [System.Windows.Controls.Grid]::SetColumn($nameBlock, 1)
-
-    $idBlock                   = New-Object System.Windows.Controls.TextBlock
-    $idBlock.Text              = $Id
-    $idBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-    $idBlock.FontSize          = 11
-    $idBlock.Margin            = [System.Windows.Thickness]::new(12, 0, 16, 0)
-    $idBlock.VerticalAlignment = "Center"
-    [System.Windows.Controls.Grid]::SetColumn($idBlock, 2)
-
-    $statusBlock                   = New-Object System.Windows.Controls.TextBlock
-    $statusBlock.Text              = $statusTxt
-    $statusBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $accentKey)
-    $statusBlock.FontSize          = 11
-    $statusBlock.FontWeight        = [System.Windows.FontWeights]::SemiBold
-    $statusBlock.VerticalAlignment = "Center"
-    [System.Windows.Controls.Grid]::SetColumn($statusBlock, 3)
-
-    $grid.Children.Add($icon)        | Out-Null
-    $grid.Children.Add($nameBlock)   | Out-Null
-    $grid.Children.Add($idBlock)     | Out-Null
-    $grid.Children.Add($statusBlock) | Out-Null
-    $border.Child = $grid
-
-    return $border
+    param([string]$Name, [string]$Id, [bool]$Success)
+    $pill = if ($Success) { New-AppsPill "Removed" "SuccessBrush" } else { New-AppsPill "Failed" "DangerBrush" }
+    return New-AppsTableRow -Widths @("2*", "2*", 96) -Cells @(
+        (New-AppsText $Name), (New-AppsText $Id "MutedText" -Mono), $pill)
 }
 
 # Only winget-sourced rows are uninstallable, and only visible (unfiltered) ones
@@ -559,7 +436,6 @@ function New-ResultRow {
     Set-BusyStatus "Uninstalling..."
 
     $uninstallResultsPanel.Children.Clear()
-    $uninstallResultsCount.Text  = ""
     $uninstallResultsStatus.Text = "Working..."
     $uninstallResultsCard.Visibility = "Visible"
 
@@ -588,7 +464,7 @@ function New-ResultRow {
             $w = Get-WingetResult $m.Code
             if ($w.Ok) { $ctx.Succeeded.Value++ } else { $ctx.Failed.Value++ }
             Write-ScyLog ("Uninstall " + $(if ($w.Ok) { "ok" } else { "FAILED (" + $w.Text + ")" }) + ": $($m.Name) ($($m.Id))") $(if ($w.Ok) { "INFO" } else { "ERROR" })
-            $row = New-ResultRow $m.Name $m.Id $w.Ok $false
+            $row = New-ResultRow $m.Name $m.Id $w.Ok
             if (-not $w.Ok) { $row.ToolTip = $w.Text }
             $uninstallResultsPanel.Children.Add($row) | Out-Null
         } `
@@ -600,13 +476,10 @@ function New-ResultRow {
             $succeeded = $ctx.Succeeded.Value; $failed = $ctx.Failed.Value
             if ($err) { $failed = $ctx.Total - $succeeded }
 
-            $uninstallResultsCount.Text = [string]$succeeded
             if ($failed -gt 0) {
-                $uninstallResultsCount.Foreground = $window.Resources["WarningBrush"]
-                $uninstallResultsStatus.Text = "$succeeded removed, $failed failed - re-scan to refresh the list"
+                $uninstallResultsStatus.Text = "$succeeded removed, $failed failed. Scan again to refresh the list."
             } else {
-                $uninstallResultsCount.Foreground = $window.Resources["SuccessBrush"]
-                $uninstallResultsStatus.Text = "$succeeded removed - re-scan to refresh the list"
+                $uninstallResultsStatus.Text = "$succeeded removed. Scan again to refresh the list."
             }
             if ($ctx.Total -gt 1) {
                 Show-ScyToast -Title "Scy" -Body ("Uninstall complete: " + [string]$succeeded + " removed, " + [string]$failed + " failed.")
