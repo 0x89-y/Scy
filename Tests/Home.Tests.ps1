@@ -92,6 +92,11 @@ Describe 'Read-ScyHomeFile' {
         $s.Pins.Count      | Should -Be 0
         $null -eq $s.Pins  | Should -BeFalse
     }
+    It 'keeps the default pins when they were saved as null (never edited)' {
+        $p = Join-Path $TestDrive 'nullpins.json'
+        '{"Facts":{},"Recent":[],"Pins":null}' | Set-Content $p
+        $null -eq (Read-ScyHomeFile $p).Pins | Should -BeTrue
+    }
     It 'moves a corrupt file aside and starts fresh' {
         $p = Join-Path $TestDrive 'bad.json'
         '{ not json' | Set-Content $p

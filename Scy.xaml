@@ -193,6 +193,55 @@
         </Style>
 
         <!-- Standardized list row container -->
+        <!-- Segmented control option (RadioButtons in a bordered strip, see Ping & trace) -->
+        <Style x:Key="SegmentRadio" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="FontSize"   Value="12"/>
+            <Setter Property="Padding"    Value="11,5"/>
+            <Setter Property="Cursor"     Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="seg" Background="Transparent" CornerRadius="4"
+                                BorderThickness="1" BorderBrush="Transparent" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="seg" Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="seg" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentContrastBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="seg" Property="BorderBrush" Value="{DynamicResource FgBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SegmentStrip" TargetType="Border">
+            <Setter Property="BorderBrush"     Value="{DynamicResource BorderStrongBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius"    Value="6"/>
+            <Setter Property="Padding"         Value="2"/>
+            <Setter Property="Background"      Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+        </Style>
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="FontSize"   Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+            <Setter Property="Margin"     Value="0,0,0,5"/>
+        </Style>
+
         <Style x:Key="ListRowBorder" TargetType="Border">
             <Setter Property="CornerRadius" Value="4"/>
             <Setter Property="Padding" Value="12,8"/>
@@ -920,8 +969,7 @@
 
             <!-- ─── Apps (Store + Installed + Updates) ─── -->
             <TabItem Header="Apps">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -979,7 +1027,7 @@
 
                                             <!-- Category rail: Store + its categories, then
                                                  Local installers / Installed / Updates. -->
-                                            <Border Grid.Column="0" Width="176"
+                                            <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                                     BorderBrush="{DynamicResource BorderBrush}"
                                                     BorderThickness="0,0,1,0">
                                                 <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -1426,8 +1474,7 @@
 
             <!-- ─── Tweaks ─── -->
             <TabItem Header="Tweaks">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -1436,7 +1483,7 @@
 
                     <!-- Tweaks rail: All tweaks + one entry per category
                          (entries built by Set-TweaksSubNav) -->
-                    <Border Grid.Column="0" Width="176"
+                    <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel x:Name="TweaksRail"/>
@@ -1647,8 +1694,7 @@
 
             <!-- ─── System (Info + Cleanup) ─── -->
             <TabItem Header="System">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -1656,7 +1702,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- System rail (entries built by Set-SystemSubNav) -->
-                        <Border Grid.Column="0" Width="176"
+                        <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="SystemRail"/>
@@ -2287,8 +2333,7 @@
 
             <!-- ─── Bookmarks (Shortcuts + Registry) ─── -->
             <TabItem Header="Bookmarks">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -2296,7 +2341,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Bookmarks rail (entries built by Set-BookmarksSubNav) -->
-                        <Border Grid.Column="0" Width="176"
+                        <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="BookmarksRail"/>
@@ -2585,8 +2630,7 @@
 
             <!-- ─── Network ─── -->
             <TabItem Header="Network">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -2594,7 +2638,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Net rail (entries built by Set-NetSubNav) -->
-                        <Border Grid.Column="0" Width="176"
+                        <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="NetRail"/>
@@ -2609,80 +2653,185 @@
                                 <Border x:Name="NetSection_Diagnostics">
                                 <StackPanel>
 
-                                <!-- Ping / Traceroute -->
-                                <Border x:Name="NetDiag_Ping"
-                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
-                                        Padding="24,14" Margin="0,0,0,12">
+                                <!-- Ping & trace: form, stat strip, latency sparkline and results table.
+                                     Rows, stats and the sparkline are filled by Tab-Network.ps1. -->
+                                <Border x:Name="NetDiag_Ping" Padding="24,20">
                                     <StackPanel>
-                                        <Grid Margin="0,0,0,10">
+                                        <TextBlock Text="Ping &amp; trace" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource FgBrush}"/>
+                                        <TextBlock Text="Check whether a host answers and where the route slows down."
+                                                   FontSize="13" Foreground="{DynamicResource SubTextBrush}" Margin="0,2,0,16" TextWrapping="Wrap"/>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="16"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="14"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <Grid Grid.Row="0" Grid.Column="0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel>
+                                                    <TextBlock Text="Host or IP" Style="{StaticResource FieldLabel}"/>
+                                                    <Border Background="{DynamicResource InputBgBrush}" CornerRadius="6"
+                                                            BorderBrush="{DynamicResource BorderStrongBrush}" BorderThickness="1" Padding="10,0" Height="32">
+                                                        <Grid>
+                                                            <TextBlock x:Name="NetHostPlaceholder" Text="e.g. 1.1.1.1 or example.com"
+                                                                       Foreground="{DynamicResource MutedText}" VerticalAlignment="Center" FontSize="13"
+                                                                       IsHitTestVisible="False"/>
+                                                            <TextBox x:Name="NetHostBox" Background="Transparent" BorderThickness="0"
+                                                                     Foreground="{DynamicResource FgBrush}" FontFamily="{StaticResource MonoFont}" FontSize="13"
+                                                                     VerticalAlignment="Center" CaretBrush="{DynamicResource FgBrush}"/>
+                                                        </Grid>
+                                                    </Border>
+                                                </StackPanel>
+                                                <StackPanel x:Name="NetPortField" Grid.Column="1" Margin="10,0,0,0" Visibility="Collapsed">
+                                                    <TextBlock Text="Port" Style="{StaticResource FieldLabel}"/>
+                                                    <Border Background="{DynamicResource InputBgBrush}" CornerRadius="6" Width="76"
+                                                            BorderBrush="{DynamicResource BorderStrongBrush}" BorderThickness="1" Padding="10,0" Height="32">
+                                                        <TextBox x:Name="NetPortBox" Text="443" Background="Transparent" BorderThickness="0" MaxLength="5"
+                                                                 Foreground="{DynamicResource FgBrush}" FontFamily="{StaticResource MonoFont}" FontSize="13"
+                                                                 VerticalAlignment="Center" CaretBrush="{DynamicResource FgBrush}"/>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Grid>
+                                            <StackPanel Grid.Row="0" Grid.Column="2">
+                                                <TextBlock Text="Mode" Style="{StaticResource FieldLabel}"/>
+                                                <Border Style="{StaticResource SegmentStrip}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="NetModePing" GroupName="NetMode" Content="Ping" Style="{StaticResource SegmentRadio}" IsChecked="True"/>
+                                                        <RadioButton x:Name="NetModeTrace" GroupName="NetMode" Content="Trace" Style="{StaticResource SegmentRadio}"/>
+                                                        <RadioButton x:Name="NetModeTcp" GroupName="NetMode" Content="TCP port" Style="{StaticResource SegmentRadio}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel x:Name="NetCountField" Grid.Row="2" Grid.Column="0">
+                                                <TextBlock Text="Count" Style="{StaticResource FieldLabel}"/>
+                                                <Border Style="{StaticResource SegmentStrip}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="NetCount4" GroupName="NetCount" Content="4" Style="{StaticResource SegmentRadio}" IsChecked="True"/>
+                                                        <RadioButton x:Name="NetCount20" GroupName="NetCount" Content="20" Style="{StaticResource SegmentRadio}"/>
+                                                        <RadioButton x:Name="NetCountInf" GroupName="NetCount" Content="Continuous" Style="{StaticResource SegmentRadio}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="2" Grid.Column="2">
+                                                <TextBlock Text="IP version" Style="{StaticResource FieldLabel}"/>
+                                                <Border Style="{StaticResource SegmentStrip}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <RadioButton x:Name="NetFamilyAuto" GroupName="NetFamily" Content="Auto" Style="{StaticResource SegmentRadio}" IsChecked="True"/>
+                                                        <RadioButton x:Name="NetFamily4" GroupName="NetFamily" Content="v4" Style="{StaticResource SegmentRadio}"/>
+                                                        <RadioButton x:Name="NetFamily6" GroupName="NetFamily" Content="v6" Style="{StaticResource SegmentRadio}"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <!-- Start (becomes Stop while running), status and result actions -->
+                                        <Grid Margin="0,20,0,14">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <DockPanel Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="Ping &amp; traceroute"
-                                                           FontSize="14" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center"/>
-                                            </DockPanel>
+                                            <Button x:Name="BtnNetRun" Content="Start" Style="{StaticResource ActionButton}" MinWidth="72"/>
+                                            <TextBlock x:Name="NetProbeTitle" Grid.Column="1" Text="Enter a host and press Start."
+                                                       FontSize="12" Foreground="{DynamicResource MutedText}" TextWrapping="Wrap"
+                                                       VerticalAlignment="Center" Margin="14,0,12,0"/>
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button x:Name="BtnNetPing"  Content="Ping"
-                                                        Style="{StaticResource ActionButton}" Margin="0,0,8,0"/>
-                                                <Button x:Name="BtnNetTrace" Content="Traceroute"
-                                                        Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
-                                                <Button x:Name="BtnNetStop"  Content="Stop"
-                                                        Style="{StaticResource SecondaryButton}"
-                                                        IsEnabled="False"/>
+                                                <Button x:Name="BtnNetProbeCopy" Style="{StaticResource CopyButton}"
+                                                        Content="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                                        ToolTip="Copy results as text" Visibility="Collapsed"/>
+                                                <Button x:Name="BtnNetProbeExport" Style="{StaticResource CopyButton}" Margin="6,0,0,0"
+                                                        Content="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                                        ToolTip="Export results as CSV" Visibility="Collapsed"/>
                                             </StackPanel>
                                         </Grid>
 
-                                        <!-- Host input -->
-                                        <Border Background="{DynamicResource InputBgBrush}" CornerRadius="6"
-                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                                Padding="10,0" Margin="0,0,0,10" Height="34">
-                                            <Grid>
-                                                <TextBlock x:Name="NetHostPlaceholder"
-                                                           Text="Hostname or IP (e.g. 8.8.8.8)"
-                                                           Foreground="{DynamicResource MutedText}"
-                                                           VerticalAlignment="Center" FontSize="12"
-                                                           IsHitTestVisible="False"/>
-                                                <TextBox x:Name="NetHostBox"
-                                                         Background="Transparent" BorderThickness="0"
-                                                         Foreground="{DynamicResource FgBrush}" FontSize="12"
-                                                         VerticalAlignment="Center"
-                                                         CaretBrush="{DynamicResource FgBrush}"/>
-                                            </Grid>
+                                        <!-- Stat strip (ping and TCP modes) -->
+                                        <Border x:Name="NetProbeStats" Background="{DynamicResource SurfaceBrush}" CornerRadius="8"
+                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Margin="0,0,0,14" Visibility="Collapsed">
+                                            <UniformGrid Columns="6">
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0" Padding="12,9">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Sent" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                        <TextBlock x:Name="NetStatSent" Text="&#x2014;" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource FgBrush}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="12,9">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Received" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                        <TextBlock x:Name="NetStatRecv" Text="&#x2014;" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource FgBrush}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="12,9">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Loss" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                        <TextBlock x:Name="NetStatLoss" Text="&#x2014;" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource FgBrush}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="12,9">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Min" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                        <TextBlock x:Name="NetStatMin" Text="&#x2014;" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource FgBrush}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="12,9">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Avg" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                        <TextBlock x:Name="NetStatAvg" Text="&#x2014;" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource FgBrush}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="12,9">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Max" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                        <TextBlock x:Name="NetStatMax" Text="&#x2014;" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="Medium"
+                                                                   Foreground="{DynamicResource FgBrush}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </UniformGrid>
                                         </Border>
 
-                                        <!-- Results: rows, stats and header are built by Tab-Network.ps1 -->
-                                        <Border x:Name="NetProbeCard" Background="{DynamicResource InputBgBrush}" CornerRadius="6"
-                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12,10">
+                                        <!-- Latency sparkline (ping and TCP modes) -->
+                                        <Border x:Name="NetSpark" Background="{DynamicResource SurfaceBrush}" CornerRadius="8"
+                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="12,10" Margin="0,0,0,14" Visibility="Collapsed">
                                             <StackPanel>
                                                 <Grid>
-                                                    <TextBlock x:Name="NetProbeTitle" Text="Enter a host above and click Ping or Traceroute."
-                                                               FontSize="12" Foreground="{DynamicResource MutedText}" TextWrapping="Wrap"
-                                                               VerticalAlignment="Center" Margin="0,0,28,0"/>
-                                                    <Button x:Name="BtnNetProbeCopy" Style="{StaticResource CopyButton}" HorizontalAlignment="Right"
-                                                            Content="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="11"
-                                                            ToolTip="Copy results as text" Visibility="Collapsed"/>
+                                                    <TextBlock x:Name="NetSparkLabel" Text="Latency" FontSize="11" Foreground="{DynamicResource MutedText}"/>
+                                                    <TextBlock Text="gap = timeout" FontSize="11" Foreground="{DynamicResource MutedText}" HorizontalAlignment="Right"/>
                                                 </Grid>
-                                                <WrapPanel x:Name="NetProbeStats" Margin="0,10,0,0" Visibility="Collapsed"/>
-                                                <Border x:Name="NetProbeHeader" Margin="0,10,0,2" Visibility="Collapsed"
-                                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,4"/>
-                                                <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto">
+                                                <Canvas x:Name="NetSparkCanvas" Height="56" Margin="0,6,0,0" ClipToBounds="True"/>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Results table -->
+                                        <Border x:Name="NetProbeCard" Background="{DynamicResource SurfaceBrush}" CornerRadius="8"
+                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Visibility="Collapsed">
+                                            <StackPanel>
+                                                <Border x:Name="NetProbeHeader" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,8"/>
+                                                <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto">
                                                     <StackPanel x:Name="NetProbeRows"/>
                                                 </ScrollViewer>
                                                 <TextBlock x:Name="NetProbeFooter" FontSize="12" Foreground="{DynamicResource MutedText}"
-                                                           Margin="0,8,0,0" Visibility="Collapsed"/>
+                                                           Margin="12,8,12,10" Visibility="Collapsed"/>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
                                 </Border>
 
                                 <!-- Speed test -->
-                                <Border x:Name="NetDiag_Speed"
-                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
-                                        Padding="24,14" Margin="0,0,0,12">
+                                <Border x:Name="NetDiag_Speed" Padding="24,20">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
@@ -2690,9 +2839,11 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="Speed test"
-                                                       FontSize="14" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                <TextBlock Text="Speed test" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource FgBrush}"/>
+                                                <TextBlock Text="Measure latency, download and upload." FontSize="13"
+                                                           Foreground="{DynamicResource SubTextBrush}" Margin="0,2,0,0"/>
+                                            </StackPanel>
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <ComboBox x:Name="NetSpeedServerBox" Width="240" Height="34" Margin="0,0,8,0"
                                                           ToolTip="Server to test against"/>
@@ -2744,9 +2895,7 @@
                                 </Border>
 
                                 <!-- NSLookup -->
-                                <Border x:Name="NetDiag_NSLookup"
-                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
-                                        Padding="24,14" Margin="0,0,0,12">
+                                <Border x:Name="NetDiag_NSLookup" Padding="24,20">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
@@ -2754,11 +2903,11 @@
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <DockPanel Grid.Column="0" VerticalAlignment="Center">
-                                                <TextBlock Text="NSLookup"
-                                                           FontSize="14" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource FgBrush}" VerticalAlignment="Center"/>
-                                            </DockPanel>
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                <TextBlock Text="NSLookup" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource FgBrush}"/>
+                                                <TextBlock Text="Look up the DNS records of a name or address." FontSize="13"
+                                                           Foreground="{DynamicResource SubTextBrush}" Margin="0,2,0,0"/>
+                                            </StackPanel>
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <Button x:Name="BtnNetNSLookup" Content="Lookup"
                                                         Style="{StaticResource ActionButton}"/>
@@ -3249,8 +3398,7 @@
 
             <!-- ─── Active Directory ─── -->
             <TabItem Header="Active Directory">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -3291,7 +3439,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Active Directory rail (entries built by Set-AdSubNav) -->
-                        <Border Grid.Column="0" Width="176"
+                        <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="AdRail"/>
@@ -3575,8 +3723,7 @@
 
             <!-- ─── Tools ─── -->
             <TabItem Header="Tools">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -3584,7 +3731,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Tools rail (entries built by Set-ToolsSubNav) -->
-                        <Border Grid.Column="0" Width="176"
+                        <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="ToolsRail"/>
@@ -4329,8 +4476,7 @@
 
             <!-- ─── Settings ─── -->
             <TabItem Header="Settings">
-                <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="0"
-                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="0">
+                <Border Background="Transparent" Padding="0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -4338,7 +4484,7 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Settings rail (entries built by Set-SettingsSubNav) -->
-                        <Border Grid.Column="0" Width="176"
+                        <Border Grid.Column="0" Width="176" Background="{DynamicResource Surface2Brush}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <StackPanel x:Name="SettingsRail"/>

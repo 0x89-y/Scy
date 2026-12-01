@@ -13,18 +13,18 @@ $netSectionSSH         = Find "NetSection_SSH"
 
 $script:netSections   = @($netSectionDiagnostics, $netSectionWifi, $netSectionHosts, $netSectionDNS, $netSectionSSH)
 
-$script:netDiagLabels  = @("Ping & traceroute", "Speed test", "NSLookup")
+$script:netDiagLabels  = @("Ping & trace", "Speed test", "NSLookup")   # same order as Get-NetDiagSections
 $script:netDiagFilter  = $script:netDiagLabels[0]
 
-# Rail entries: Section = index into $netSections, Tool = diagnostics tool (or $null)
+# Rail entries, in two groups: Section = index into $netSections, Tool = diagnostics tool (or $null)
 $script:netRailItems = @(
-    @{ Label = "Ping & traceroute"; Section = 0; Tool = "Ping & traceroute" }
-    @{ Label = "Speed test";        Section = 0; Tool = "Speed test"        }
-    @{ Label = "NSLookup";          Section = 0; Tool = "NSLookup"          }
-    @{ Label = "Wi-Fi";             Section = 1; Tool = $null               }
-    @{ Label = "Hosts";             Section = 2; Tool = $null               }
-    @{ Label = "DNS";               Section = 3; Tool = $null               }
-    @{ Label = "SSH";               Section = 4; Tool = $null               }
+    @{ Group = "Diagnose";  Label = "Ping & trace";    Section = 0; Tool = "Ping & trace" }
+    @{ Group = "Diagnose";  Label = "NSLookup";        Section = 0; Tool = "NSLookup"     }
+    @{ Group = "Diagnose";  Label = "Speed test";      Section = 0; Tool = "Speed test"   }
+    @{ Group = "Configure"; Label = "DNS switcher";    Section = 3; Tool = $null          }
+    @{ Group = "Configure"; Label = "Hosts file";      Section = 2; Tool = $null          }
+    @{ Group = "Configure"; Label = "Wi-Fi passwords"; Section = 1; Tool = $null          }
+    @{ Group = "Configure"; Label = "SSH keys";        Section = 4; Tool = $null          }
 )
 $script:netRailIndex = 0
 
@@ -42,16 +42,27 @@ function Apply-NetDiagFilter {
     }
 }
 
-# Flat rail: plain entries, styled like every other single-level rail.
+# Rail with small uppercase group labels above each group's entries.
 function Build-NetRail {
     $panel = Find "NetRail"
     if (-not $panel) { return }
     $panel.Children.Clear()
 
+    $group = $null
     for ($i = 0; $i -lt $script:netRailItems.Count; $i++) {
-        $idx = $i
+        $idx  = $i
+        $item = $script:netRailItems[$idx]
+        if ($item.Group -ne $group) {
+            $group = $item.Group
+            $hdr = New-Object System.Windows.Controls.TextBlock
+            $hdr.Text     = $group.ToUpperInvariant()
+            $hdr.FontSize = 11
+            $hdr.Margin   = [System.Windows.Thickness]::new(13, $(if ($i -eq 0) { 6 } else { 16 }), 12, 4)
+            $hdr.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+            $panel.Children.Add($hdr) | Out-Null
+        }
         $panel.Children.Add(
-            (New-RailEntry -Label $script:netRailItems[$idx].Label `
+            (New-RailEntry -Label $item.Label `
                            -IsActive ($script:netRailIndex -eq $idx) `
                            -OnClick ({ Set-NetRail $idx }).GetNewClosure())) | Out-Null
     }
@@ -90,11 +101,8 @@ Set-NetRail 0
 $netHostBox         = Find "NetHostBox"
 $netHostPlaceholder = Find "NetHostPlaceholder"
 $netWifiPanel       = Find "NetWifiPanel"
-$btnNetPing         = Find "BtnNetPing"
-$btnNetTrace        = Find "BtnNetTrace"
 $btnNetSpeed        = Find "BtnNetSpeed"
 $btnNetWifi         = Find "BtnNetWifi"
-$btnNetStop         = Find "BtnNetStop"
 
 # -- Speed test server list --------------------------------------------------
 # Automatic uses Cloudflare's speed-test service (nearest location, also measures
@@ -135,7 +143,7 @@ $netSpeedServerBox.Add_SelectionChanged({
     Save-Settings
 })
 
-# Stop flag for ping/traceroute: the Stop button sets it, the job checks it
+# Stop flag for ping/trace/TCP: the Stop button sets it, the job checks it
 # between probes (a synchronized hashtable is shared safely across runspaces)
 $script:netCancel = [hashtable]::Synchronized(@{ Stop = $false })
 
@@ -146,28 +154,58 @@ $netHostBox.Add_LostFocus({
         $netHostPlaceholder.Visibility = "Visible"
     }
 })
-# Enter repeats the last mode run (Ping first); nothing while a run is active
-$script:netLastMode = "Ping"
-$netHostBox.Add_KeyDown({
-    param($s, $e)
-    if ($e.Key -ne [System.Windows.Input.Key]::Return -or -not $btnNetPing.IsEnabled) { return }
-    if ($script:netLastMode -eq "Trace") { Invoke-NetTrace } else { Invoke-NetPing }
-})
+# -- Options: mode, count and IP version (segmented controls) ------------------
+$netPortField  = Find "NetPortField"
+$netPortBox    = Find "NetPortBox"
+$netCountField = Find "NetCountField"
+$script:netOpt = @{ Mode = "Ping"; Count = 4; Family = "Auto" }
+$script:netOptRadios = @()
+$script:netRunning   = $false
+
+function Update-NetOptionFields {
+    $netPortField.Visibility = if ($script:netOpt.Mode -eq "Tcp") { "Visible" } else { "Collapsed" }
+    $netCountField.IsEnabled = (-not $script:netRunning) -and $script:netOpt.Mode -ne "Trace"   # a trace runs once
+}
+function Set-NetOption {
+    param([string]$Key, $Value)
+    $script:netOpt[$Key] = $Value
+    Update-NetOptionFields
+}
+foreach ($o in @(
+    @("NetModePing", "Mode", "Ping"), @("NetModeTrace", "Mode", "Trace"), @("NetModeTcp", "Mode", "Tcp"),
+    @("NetCount4", "Count", 4), @("NetCount20", "Count", 20), @("NetCountInf", "Count", 0),
+    @("NetFamilyAuto", "Family", "Auto"), @("NetFamily4", "Family", "V4"), @("NetFamily6", "Family", "V6"))) {
+    $rb = Find $o[0]
+    $script:netOptRadios += $rb
+    $key = $o[1]; $val = $o[2]
+    $rb.Add_Checked(({ Set-NetOption $key $val }).GetNewClosure())
+}
+
+# Enter starts a run with the chosen options; nothing while one is running
+foreach ($box in @($netHostBox, $netPortBox)) {
+    $box.Add_KeyDown({
+        param($s, $e)
+        if ($e.Key -ne [System.Windows.Input.Key]::Return -or $script:netRunning) { return }
+        Invoke-NetProbe
+    })
+}
 
 # -- Status helpers ----------------------------------------------------------
+# While running, Start turns into Stop and the options are locked.
 function Set-NetBusy([string]$msg) {
-    $footerStatus.Text          = "Scy - $msg"
-    $btnNetPing.IsEnabled       = $false
-    $btnNetTrace.IsEnabled      = $false
-    $btnNetStop.IsEnabled       = $true
-    $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
+    $footerStatus.Text   = "Scy - $msg"
+    $script:netRunning   = $true
+    $btnNetRun.Content   = "Stop"
+    foreach ($rb in $script:netOptRadios) { $rb.IsEnabled = $false }
+    Update-NetOptionFields
 }
 
 function Set-NetReady {
-    $footerStatus.Text          = "Ready"
-    $btnNetPing.IsEnabled       = $true
-    $btnNetTrace.IsEnabled      = $true
-    $btnNetStop.IsEnabled       = $false
+    $footerStatus.Text   = "Ready"
+    $script:netRunning   = $false
+    $btnNetRun.Content   = "Start"
+    foreach ($rb in $script:netOptRadios) { $rb.IsEnabled = $true }
+    Update-NetOptionFields
 }
 
 # -- Ping / traceroute: text forms --------------------------------------------
@@ -235,24 +273,47 @@ function Format-TraceHop {
 }
 
 # -- Ping / traceroute: results view ------------------------------------------
-# A stats line (ping), a column header, one row per reply or hop, and a footer.
-# All state lives in $script:netProbe; the job callbacks only call these functions.
-$netProbeTitle   = Find "NetProbeTitle"
-$netProbeStats   = Find "NetProbeStats"
-$netProbeHeader  = Find "NetProbeHeader"
-$netProbeRows    = Find "NetProbeRows"
-$netProbeFooter  = Find "NetProbeFooter"
-$btnNetProbeCopy = Find "BtnNetProbeCopy"
-$script:netProbe = @{ Mode = $null; Lines = @(); Sent = 0; Times = @(); Bars = @() }
+# Stat strip and latency sparkline (ping / TCP), a table with one row per reply
+# (newest first) or hop, and a footer. All state lives in $script:netProbe; the
+# job callbacks only call these functions.
+$netProbeTitle     = Find "NetProbeTitle"
+$netProbeStats     = Find "NetProbeStats"
+$netProbeCard      = Find "NetProbeCard"
+$netProbeHeader    = Find "NetProbeHeader"
+$netProbeRows      = Find "NetProbeRows"
+$netProbeFooter    = Find "NetProbeFooter"
+$btnNetProbeCopy   = Find "BtnNetProbeCopy"
+$btnNetProbeExport = Find "BtnNetProbeExport"
+$btnNetRun         = Find "BtnNetRun"
+$netSpark          = Find "NetSpark"
+$netSparkLabel     = Find "NetSparkLabel"
+$netSparkCanvas    = Find "NetSparkCanvas"
+$netStat = @{}
+foreach ($k in "Sent", "Recv", "Loss", "Min", "Avg", "Max") { $netStat[$k] = Find "NetStat$k" }
+
+$script:netSparkMax = 60      # replies shown in the sparkline
+$script:netRowsMax  = 500     # table rows kept during a continuous run
+
+function New-NetProbeState {
+    return @{
+        Mode = $null; Sent = 0; Hops = 0; LastTimes = @()
+        Lines   = [System.Collections.Generic.List[string]]::new()
+        Records = [System.Collections.Generic.List[object]]::new()   # CSV export
+        Times   = [System.Collections.Generic.List[long]]::new()     # successful round trips
+        Series  = [System.Collections.Generic.List[object]]::new()   # sparkline: ms or $null (timeout)
+    }
+}
+$script:netProbe = New-NetProbeState
 
 # Column widths per mode; "*" takes the rest
 $script:netProbeColumns = @{
-    Ping  = @(36, "*", 70, 150, 64)        # #, result, time, latency bar, TTL
-    Trace = @(36, "*", 70, 70, 70)         # hop, address, three probes
+    Ping  = @(40, 84, "*", 80, 44, 120)    # #, time, reply from, latency, TTL, status
+    Tcp   = @(40, 84, "*", 80, 44, 120)
+    Trace = @(40, "*", 72, 72, 72)         # hop, address, three probes
 }
 
 function New-NetProbeText {
-    param([string]$Text, [string]$Brush = "FgBrush", [string]$Align = "Left", [switch]$Bold, [double]$Size = 12)
+    param([string]$Text, [string]$Brush = "FgBrush", [string]$Align = "Left", [switch]$Bold, [double]$Size = 12, [switch]$Mono)
     $tb = New-Object System.Windows.Controls.TextBlock
     $tb.Text = $Text
     $tb.FontSize = $Size
@@ -260,6 +321,7 @@ function New-NetProbeText {
     $tb.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
     $tb.VerticalAlignment = "Center"
     if ($Bold) { $tb.FontWeight = [System.Windows.FontWeights]::SemiBold }
+    if ($Mono) { $tb.SetResourceReference([System.Windows.Controls.TextBlock]::FontFamilyProperty, "MonoFont") }
     $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
     return $tb
 }
@@ -285,96 +347,171 @@ function New-NetProbeRow {
     return $grid
 }
 
+# A table row: hairline under it, same padding as the header
+function New-NetTableRow {
+    param([object[]]$Cells)
+    $b = New-Object System.Windows.Controls.Border
+    $b.Padding = [System.Windows.Thickness]::new(12, 7, 12, 7)
+    $b.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $b.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+    $b.Child = New-NetProbeRow -Cells $Cells -Padding 0
+    return $b
+}
+
+function New-NetStatusPill {
+    param([string]$Text, [string]$Brush)
+    $b = New-Object System.Windows.Controls.Border
+    $b.CornerRadius = [System.Windows.CornerRadius]::new(10)
+    $b.Padding = [System.Windows.Thickness]::new(7, 1, 7, 1)
+    $b.HorizontalAlignment = "Left"
+    $b.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "InputBgBrush")
+    $b.Child = New-NetProbeText $Text $Brush -Bold -Size 11
+    return $b
+}
+
 # Back to the empty state, showing $Message
 function Reset-NetProbe {
-    param([string]$Message = "Enter a host above and click Ping or Traceroute.")
-    $script:netProbe = @{ Mode = $null; Lines = @(); Sent = 0; Times = @(); Bars = @() }
+    param([string]$Message = "Enter a host and press Start.", [string]$Brush = "MutedText")
+    $script:netProbe = New-NetProbeState
     $netProbeTitle.Text = $Message
-    $netProbeTitle.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-    $netProbeStats.Children.Clear();  $netProbeStats.Visibility  = "Collapsed"
-    $netProbeHeader.Child = $null;    $netProbeHeader.Visibility = "Collapsed"
+    $netProbeTitle.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
+    $netProbeStats.Visibility  = "Collapsed"
+    $netSpark.Visibility       = "Collapsed"
+    $netProbeCard.Visibility   = "Collapsed"
+    $netProbeHeader.Child      = $null
     $netProbeRows.Children.Clear()
+    $netSparkCanvas.Children.Clear()
     $netProbeFooter.Visibility = "Collapsed"
-    $btnNetProbeCopy.Visibility = "Collapsed"
+    $btnNetProbeCopy.Visibility   = "Collapsed"
+    $btnNetProbeExport.Visibility = "Collapsed"
 }
 
 function Start-NetProbeView {
     param([string]$Mode, [string]$Label)
     Reset-NetProbe
     $script:netProbe.Mode = $Mode
-    $netProbeTitle.Text = if ($Mode -eq "Ping") { "Pinging $Label" } else { "Tracing route to $Label (max 30 hops)" }
-    $netProbeTitle.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "FgBrush")
-    $script:netProbe.Lines += if ($Mode -eq "Ping") { "Pinging $Label with 32 bytes of data:" } else { "Tracing route to $Label (max 30 hops):" }
-    $script:netProbe.Lines += ""
-
-    $labels = if ($Mode -eq "Ping") { @("#", "Result", "Time", "", "TTL") } else { @("Hop", "Address", "1", "2", "3") }
-    $cells = for ($i = 0; $i -lt $labels.Count; $i++) {
-        New-NetProbeText $labels[$i] "MutedText" $(if ($i -ge 2) { "Right" } else { "Left" }) -Size 11
+    $netProbeTitle.Text = switch ($Mode) {
+        "Ping"  { "Pinging $Label" }
+        "Tcp"   { "Connecting to $Label" }
+        default { "Tracing route to $Label (max 30 hops)" }
     }
-    $netProbeHeader.Child = New-NetProbeRow -Cells $cells -Padding 0
-    $netProbeHeader.Visibility = "Visible"
-    if ($Mode -eq "Ping") { Update-NetPingStats }
+    $netProbeTitle.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "SubTextBrush")
+    $script:netProbe.Lines.Add($(switch ($Mode) {
+        "Ping"  { "Pinging $Label with 32 bytes of data:" }
+        "Tcp"   { "Connecting to ${Label}:" }
+        default { "Tracing route to $Label (max 30 hops):" }
+    }))
+    $script:netProbe.Lines.Add("")
+
+    $labels = if ($Mode -eq "Trace") { @("Hop", "Address", "1", "2", "3") } else { @("#", "Time", "Reply from", "Latency", "TTL", "Status") }
+    $hdr = foreach ($l in $labels) { New-NetProbeText $l "MutedText" -Size 11.5 }   # no pipeline: slow in job callbacks
+    $netProbeHeader.Child = New-NetProbeRow -Padding 0 -Cells @($hdr)
+    $netProbeCard.Visibility = "Visible"
+    if ($Mode -ne "Trace") {
+        $netProbeStats.Visibility = "Visible"
+        $netSpark.Visibility      = "Visible"
+        Update-NetPingStats
+        Update-NetSpark
+    }
 }
 
-# The stats line: label/value pairs, loss colored by how bad it is
+# The stat strip; loss colored by how bad it is
 function Update-NetPingStats {
-    $s = Get-PingStats -Sent $script:netProbe.Sent -Times $script:netProbe.Times
-    $netProbeStats.Children.Clear()
-    # Leading commas keep each pair a 3-item array (not flattened into the list)
-    $pairs = @(
-        ,@("Sent", "$($s.Sent)", "FgBrush")
-        ,@("Received", "$($s.Received)", "FgBrush")
-        ,@("Loss", "$($s.Loss)%", $(if ($s.Sent -eq 0 -or $s.Loss -eq 0) { "FgBrush" } elseif ($s.Loss -lt 100) { "WarningBrush" } else { "DangerBrush" }))
-    )
-    if ($s.Received -gt 0) { $pairs += ,@("Min", "$($s.Min) ms", "FgBrush"); $pairs += ,@("Avg", "$($s.Avg) ms", "FgBrush"); $pairs += ,@("Max", "$($s.Max) ms", "FgBrush") }
-    foreach ($p in $pairs) {
-        $sp = New-Object System.Windows.Controls.StackPanel
-        $sp.Orientation = "Horizontal"
-        $sp.Margin = [System.Windows.Thickness]::new(0, 0, 20, 0)
-        $sp.Children.Add((New-NetProbeText $p[0] "MutedText")) | Out-Null
-        $v = New-NetProbeText $p[1] $p[2] -Bold
-        $v.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
-        $sp.Children.Add($v) | Out-Null
-        $netProbeStats.Children.Add($sp) | Out-Null
-    }
-    $netProbeStats.Visibility = "Visible"
+    $s = Get-PingStats -Sent $script:netProbe.Sent -Times $script:netProbe.Times.ToArray()
+    $netStat.Sent.Text = "$($s.Sent)"
+    $netStat.Recv.Text = "$($s.Received)"
+    $pct = if ($s.Sent -gt 0) { 100.0 * $s.Lost / $s.Sent } else { 0 }
+    $netStat.Loss.Text = "{0:0.#}%" -f $pct
+    $netStat.Loss.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty,
+        $(if ($s.Lost -eq 0) { "FgBrush" } elseif ($s.Received -gt 0) { "WarningBrush" } else { "DangerBrush" }))
+    $none = [string][char]0x2014
+    $netStat.Min.Text = if ($s.Received) { "$($s.Min) ms" } else { $none }
+    $netStat.Avg.Text = if ($s.Received) { "$($s.Avg) ms" } else { $none }
+    $netStat.Max.Text = if ($s.Received) { "$($s.Max) ms" } else { $none }
 }
 
-# Latency bars are relative to the slowest reply so far
-function Update-NetPingBars {
-    $max = [math]::Max(1, (@($script:netProbe.Times) + 1 | Measure-Object -Maximum).Maximum)
-    foreach ($b in $script:netProbe.Bars) {
-        $b.Fill.Width = [math]::Max(3, [math]::Round(150 * $b.Time / $max))
+# Sparkline of the last replies: a line per run of answers, a dashed red mark
+# per timeout, a dot on the newest reply. Scaled to the min..max shown.
+function Update-NetSpark {
+    $c = $netSparkCanvas
+    $c.Children.Clear()
+    $vals = $script:netProbe.Series
+    $n = $vals.Count
+    $netSparkLabel.Text = if ($n) { "Latency, last $n " + $(if ($n -eq 1) { "reply" } else { "replies" }) } else { "Latency" }
+    $w = $c.ActualWidth; $h = $c.Height
+    if ($n -eq 0 -or $w -le 0) { return }
+    # Plain loop: a Where-Object pipeline here took ~250 ms per value inside the dispatcher callback
+    $min = [long]::MaxValue; $max = [long]::MinValue
+    foreach ($v in $vals) { if ($null -ne $v) { if ($v -lt $min) { $min = $v }; if ($v -gt $max) { $max = $v } } }
+    if ($min -gt $max) { $min = 0; $max = 1 }
+    $range = [math]::Max(1, $max - $min)
+    $line = $null; $lastPt = $null
+    for ($i = 0; $i -lt $n; $i++) {
+        $x = if ($n -gt 1) { 3 + $i * ($w - 6) / ($n - 1) } else { $w / 2 }
+        $v = $vals[$i]
+        if ($null -eq $v) {
+            $line = $null
+            $gap = New-Object System.Windows.Shapes.Line
+            $gap.X1 = $x; $gap.X2 = $x; $gap.Y1 = 2; $gap.Y2 = $h - 2
+            $gap.StrokeThickness = 1
+            $gap.StrokeDashArray = [System.Windows.Media.DoubleCollection]::new([double[]](2, 3))
+            $gap.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, "DangerBrush")
+            $c.Children.Add($gap) | Out-Null
+            continue
+        }
+        $y = ($h - 6) - (($v - $min) / $range) * ($h - 12)
+        if (-not $line) {
+            $line = New-Object System.Windows.Shapes.Polyline
+            $line.StrokeThickness = 1.6
+            $line.StrokeLineJoin  = [System.Windows.Media.PenLineJoin]::Round
+            $line.SetResourceReference([System.Windows.Shapes.Shape]::StrokeProperty, "AccentBrush")
+            $c.Children.Add($line) | Out-Null
+        }
+        $lastPt = [System.Windows.Point]::new($x, $y)
+        $line.Points.Add($lastPt)
+    }
+    if ($lastPt -and $null -ne $vals[$n - 1]) {
+        $dot = New-Object System.Windows.Shapes.Ellipse
+        $dot.Width = 5; $dot.Height = 5
+        $dot.SetResourceReference([System.Windows.Shapes.Shape]::FillProperty, "AccentBrush")
+        [System.Windows.Controls.Canvas]::SetLeft($dot, $lastPt.X - 2.5)
+        [System.Windows.Controls.Canvas]::SetTop($dot, $lastPt.Y - 2.5)
+        $c.Children.Add($dot) | Out-Null
     }
 }
+$netSparkCanvas.Add_SizeChanged({ if ($netSpark.Visibility -eq "Visible") { Update-NetSpark } })
 
 function Add-NetPingReply {
     param($m)
-    $script:netProbe.Sent++
+    $p = $script:netProbe
+    $p.Sent++
     $ok = ($m.Status -eq "Success")
-    $result = if ($ok) { New-NetProbeText $m.Address } else { New-NetProbeText (Format-PingReply -Status $m.Status -Address $m.Address) "DangerBrush" }
-    $time   = if ($ok) { New-NetProbeText "$($m.Time) ms" -Align Right } else { New-NetProbeText "-" "MutedText" -Align Right }
-    $bar = $null
-    if ($ok) {
-        $script:netProbe.Times += [long]$m.Time
-        $bar = New-Object System.Windows.Controls.Grid
-        $bar.Height = 6; $bar.VerticalAlignment = "Center"
-        $track = New-Object System.Windows.Controls.Border
-        $track.CornerRadius = [System.Windows.CornerRadius]::new(3)
-        $track.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "BorderBrush")
-        $fill = New-Object System.Windows.Controls.Border
-        $fill.CornerRadius = [System.Windows.CornerRadius]::new(3)
-        $fill.HorizontalAlignment = "Left"
-        $fill.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "AccentBrush")
-        $bar.Children.Add($track) | Out-Null
-        $bar.Children.Add($fill) | Out-Null
-        $script:netProbe.Bars += @{ Fill = $fill; Time = [long]$m.Time }
-    }
-    $ttl = if ($ok -and $m.Ttl -gt 0) { New-NetProbeText "$($m.Ttl)" "MutedText" -Align Right } else { $null }
-    $netProbeRows.Children.Add((New-NetProbeRow -Cells @((New-NetProbeText "$($m.Seq)" "MutedText"), $result, $time, $bar, $ttl))) | Out-Null
-    $script:netProbe.Lines += Format-PingReply -Status $m.Status -Address $m.Address -Time $m.Time -Ttl $m.Ttl
-    Update-NetPingBars
+    if ($ok) { $p.Times.Add([long]$m.Time) }
+    $p.Series.Add($(if ($ok) { [long]$m.Time } else { $null }))
+    while ($p.Series.Count -gt $script:netSparkMax) { $p.Series.RemoveAt(0) }
+
+    $none   = [string][char]0x2014
+    $from   = if ($m.Address -and $m.Address -ne "0.0.0.0" -and $m.Address -ne "::") { $m.Address } else { $none }
+    $status = if ($ok) { "OK" } elseif ($m.Status -eq "TimedOut") { "Timed out" } else { ConvertTo-PingStatusText $m.Status }
+    $ttl    = if ($ok -and $m.Ttl -gt 0) { "$($m.Ttl)" } else { $none }
+    $cells = @(
+        (New-NetProbeText "$($m.Seq)" "MutedText" -Mono)
+        (New-NetProbeText $m.Stamp -Mono)
+        (New-NetProbeText $from -Mono)
+        (New-NetProbeText $(if ($ok) { "$($m.Time) ms" } else { $none }) -Mono)
+        (New-NetProbeText $ttl -Mono)
+        (New-NetStatusPill $status $(if ($ok) { "SuccessBrush" } else { "DangerBrush" }))
+    )
+    $netProbeRows.Children.Insert(0, (New-NetTableRow $cells))
+    while ($netProbeRows.Children.Count -gt $script:netRowsMax) { $netProbeRows.Children.RemoveAt($netProbeRows.Children.Count - 1) }
+
+    $p.Records.Add([pscustomobject]@{
+        Seq = $m.Seq; Time = $m.Stamp; ReplyFrom = $(if ($from -eq $none) { "" } else { $from })
+        LatencyMs = $(if ($ok) { $m.Time } else { $null }); Ttl = $(if ($ttl -eq $none) { $null } else { $m.Ttl }); Status = $status
+    })
+    $p.Lines.Add((Format-PingReply -Status $m.Status -Address $m.Address -Time $m.Time -Ttl $m.Ttl))
     Update-NetPingStats
+    Update-NetSpark
 }
 
 function Add-NetTraceHop {
@@ -382,82 +519,142 @@ function Add-NetTraceHop {
     $where = New-Object System.Windows.Controls.StackPanel
     $where.VerticalAlignment = "Center"
     if ($m.Address) {
-        $where.Children.Add((New-NetProbeText $m.Address)) | Out-Null
+        $where.Children.Add((New-NetProbeText $m.Address -Mono)) | Out-Null
         if ($m.HostName) { $where.Children.Add((New-NetProbeText $m.HostName "MutedText" -Size 11)) | Out-Null }
     } else {
         $where.Children.Add((New-NetProbeText "No reply" "MutedText")) | Out-Null
     }
-    $cells = @((New-NetProbeText "$($m.Hop)" "MutedText"), $where)
+    $cells = @((New-NetProbeText "$($m.Hop)" "MutedText" -Mono), $where)
     foreach ($t in @($m.Times)) {
-        $cells += if ($null -eq $t) { New-NetProbeText "*" "MutedText" -Align Right } else { New-NetProbeText "$t ms" -Align Right }
+        $cells += if ($null -eq $t) { New-NetProbeText "*" "MutedText" -Mono } else { New-NetProbeText "$t ms" -Mono }
     }
-    $netProbeRows.Children.Add((New-NetProbeRow -Cells $cells)) | Out-Null
+    $netProbeRows.Children.Add((New-NetTableRow $cells)) | Out-Null
+    $times = @($m.Times)
+    $script:netProbe.Records.Add([pscustomobject]@{
+        Hop = $m.Hop; Address = $m.Address; HostName = $m.HostName
+        Probe1Ms = $times[0]; Probe2Ms = $times[1]; Probe3Ms = $times[2]
+    })
     $addr = if ($m.HostName) { "$($m.HostName) [$($m.Address)]" } else { $m.Address }
-    $script:netProbe.Lines += Format-TraceHop -Hop $m.Hop -Times $m.Times -Address $addr
-    $script:netProbe.LastTimes = @($m.Times)
+    $script:netProbe.Lines.Add((Format-TraceHop -Hop $m.Hop -Times $m.Times -Address $addr))
+    $script:netProbe.LastTimes = $times
+    $script:netProbe.Hops++
 }
 
 # $Text: closing line ("Trace complete.", "Stopped.", ...) or $null
 function Complete-NetProbe {
     param([string]$Text, [string]$Brush = "MutedText")
-    if ($script:netProbe.Mode -eq "Ping" -and $script:netProbe.Sent -gt 0) {
-        $script:netProbe.Lines += ""
-        $script:netProbe.Lines += Get-PingSummary -Sent $script:netProbe.Sent -Times $script:netProbe.Times
+    $p = $script:netProbe
+    if ($p.Mode -ne "Trace" -and $p.Sent -gt 0) {
+        $p.Lines.Add("")
+        foreach ($l in (Get-PingSummary -Sent $p.Sent -Times $p.Times.ToArray())) { $p.Lines.Add($l) }
     }
     if ($Text) {
         $netProbeFooter.Text = $Text
         $netProbeFooter.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $Brush)
         $netProbeFooter.Visibility = "Visible"
-        $script:netProbe.Lines += ""
-        $script:netProbe.Lines += $Text
+        $p.Lines.Add("")
+        $p.Lines.Add($Text)
     }
-    if ($netProbeRows.Children.Count -gt 0) { $btnNetProbeCopy.Visibility = "Visible" }
+    if ($p.Records.Count -gt 0) {
+        $btnNetProbeCopy.Visibility   = "Visible"
+        $btnNetProbeExport.Visibility = "Visible"
+    }
 }
 
 $btnNetProbeCopy.Add_Click({
-    Invoke-CopyAllFlash -Button $this -Text (($script:netProbe.Lines | Where-Object { $null -ne $_ }) -join "`r`n").Trim()
+    Invoke-CopyAllFlash -Button $this -Text ($script:netProbe.Lines -join "`r`n").Trim()
 })
 
-# -- Ping / traceroute job ----------------------------------------------------
-# Resolves the host, then pings it ($Mode "Ping") or probes it hop by hop with
-# rising TTLs ($Mode "Trace"). Sends plain data back; the view above draws it.
+$btnNetProbeExport.Add_Click({
+    if ($script:netProbe.Records.Count -eq 0) { return }
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Filter   = "CSV file (*.csv)|*.csv"
+    $dlg.FileName = "scy-$("$($script:netProbe.Mode)".ToLowerInvariant())-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv"
+    if (-not $dlg.ShowDialog($window)) { return }
+    try {
+        $script:netProbe.Records | Export-Csv -LiteralPath $dlg.FileName -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+        $footerStatus.Text = "Exported $($script:netProbe.Records.Count) rows to $([System.IO.Path]::GetFileName($dlg.FileName))"
+    } catch {
+        Write-ScyLog "Ping/trace CSV export failed: $($_.Exception.Message)" "ERROR"
+        Show-ThemedDialog "Couldn't save the file:`n`n$($_.Exception.Message)" "Export failed" "OK" "Error" | Out-Null
+    }
+})
+
+# -- Ping / traceroute / TCP job ---------------------------------------------
+# Resolves the host (IPv4 preferred on Auto), then pings it, connects to a TCP
+# port, or probes it hop by hop with rising TTLs. $Count 0 = until Stop.
+# Sends plain data back; the view above draws it.
 function Start-NetProbe {
-    param([ValidateSet("Ping", "Trace")][string]$Mode, [string]$Target)
+    param(
+        [ValidateSet("Ping", "Trace", "Tcp")][string]$Mode,
+        [string]$Target,
+        [int]$Count = 4,
+        [ValidateSet("Auto", "V4", "V6")][string]$Family = "Auto",
+        [int]$Port = 0
+    )
 
     $script:netCancel.Stop = $false
-    $script:netLastMode = $Mode
-    Set-NetBusy $(if ($Mode -eq "Ping") { "Pinging $Target..." } else { "Tracing route to $Target..." })
-    Reset-NetProbe $(if ($Mode -eq "Ping") { "Pinging $Target..." } else { "Tracing route to $Target..." })
+    $what = switch ($Mode) { "Ping" { "Pinging $Target..." } "Tcp" { "Connecting to ${Target}:$Port..." } default { "Tracing route to $Target..." } }
+    Set-NetBusy $what
+    Reset-NetProbe $what "SubTextBrush"
 
     Start-ScyJob `
-        -Variables @{ mode = $Mode; target = $Target; cancel = $script:netCancel } `
-        -Context   @{ Mode = $Mode; Target = $Target } `
+        -Variables @{ mode = $Mode; target = $Target; count = $Count; family = $Family; port = $Port; cancel = $script:netCancel } `
+        -Context   @{ Mode = $Mode; Target = $Target; Port = $Port } `
         -Work {
             param($emit)
-            # Resolve once (IPv4 preferred, like the classic tools) so every row
-            # shows the address actually probed
+            $want = switch ($family) { "V4" { "InterNetwork" } "V6" { "InterNetworkV6" } default { $null } }
+            $wantName = if ($want -eq "InterNetwork") { "IPv4" } else { "IPv6" }
             $ip = $null
-            if (-not [System.Net.IPAddress]::TryParse($target, [ref]$ip)) {
-                try {
-                    $all = [System.Net.Dns]::GetHostAddresses($target)
-                    $ip  = @($all | Where-Object { $_.AddressFamily -eq 'InterNetwork' }) + @($all) | Select-Object -First 1
-                } catch { $ip = $null }
-                if (-not $ip) { & $emit @{ Kind = 'error'; Text = "Could not find host '$target'. Check the name and try again." }; return }
+            if ([System.Net.IPAddress]::TryParse($target, [ref]$ip)) {
+                if ($want -and [string]$ip.AddressFamily -ne $want) {
+                    & $emit @{ Kind = 'error'; Text = "$target isn't an $wantName address. Pick Auto or the matching IP version." }; return
+                }
+            } else {
+                $all = @()
+                try { $all = @([System.Net.Dns]::GetHostAddresses($target)) } catch { }
+                $ip = if ($want) { @($all | Where-Object { [string]$_.AddressFamily -eq $want }) | Select-Object -First 1 }
+                      else { @($all | Where-Object { $_.AddressFamily -eq 'InterNetwork' }) + $all | Select-Object -First 1 }
+                if (-not $ip) {
+                    $msg = if ($want -and $all.Count) { "'$target' has no $wantName address." } else { "Could not find host '$target'. Check the name and try again." }
+                    & $emit @{ Kind = 'error'; Text = $msg }; return
+                }
             }
             $label = if ($ip.ToString() -eq $target) { $target } else { "$target [$ip]" }
+            if ($mode -eq "Tcp") { $label += " port $port" }
             & $emit @{ Kind = 'start'; Label = $label }
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
 
             $pinger = [System.Net.NetworkInformation.Ping]::new()
             $buffer = [byte[]]::new(32)
             try {
-                if ($mode -eq "Ping") {
-                    for ($i = 0; $i -lt 4 -and -not $cancel.Stop; $i++) {
+                if ($mode -ne "Trace") {
+                    for ($i = 0; ($count -le 0 -or $i -lt $count) -and -not $cancel.Stop; $i++) {
                         $started = [DateTime]::UtcNow
-                        $r = $pinger.Send($ip, 2000, $buffer)
-                        $ttl = if ($r.Options) { $r.Options.Ttl } else { 0 }
-                        & $emit @{ Kind = 'reply'; Seq = $i + 1; Status = [string]$r.Status; Address = [string]$r.Address; Time = $r.RoundtripTime; Ttl = $ttl }
-                        # One ping per second, like ping.exe; wake early on Stop
-                        while ($i -lt 3 -and -not $cancel.Stop -and ([DateTime]::UtcNow - $started).TotalMilliseconds -lt 1000) { Start-Sleep -Milliseconds 50 }
+                        $stamp   = [DateTime]::Now.ToString("HH:mm:ss", $inv)
+                        if ($mode -eq "Ping") {
+                            $r = $pinger.Send($ip, 2000, $buffer)
+                            $ttl = if ($r.Options) { $r.Options.Ttl } else { 0 }
+                            & $emit @{ Kind = 'reply'; Seq = $i + 1; Stamp = $stamp; Status = [string]$r.Status; Address = [string]$r.Address; Time = $r.RoundtripTime; Ttl = $ttl }
+                        } else {
+                            # TCP "ping": time the connect, 2 s timeout
+                            $status = "TimedOut"; $ms = 0
+                            $tc = [System.Net.Sockets.TcpClient]::new($ip.AddressFamily)
+                            $sw = [Diagnostics.Stopwatch]::StartNew()
+                            try {
+                                $ar = $tc.BeginConnect($ip, $port, $null, $null)
+                                if ($ar.AsyncWaitHandle.WaitOne(2000)) { $tc.EndConnect($ar); $status = "Success"; $ms = $sw.ElapsedMilliseconds }
+                            } catch {
+                                $se = $_.Exception
+                                while ($se -and $se -isnot [System.Net.Sockets.SocketException]) { $se = $se.InnerException }
+                                $status = if ($se) { [string]$se.SocketErrorCode } else { "Failed" }
+                            } finally { $tc.Close() }
+                            $addr = if ($status -ne "Success") { "" } elseif ($ip.AddressFamily -eq 'InterNetworkV6') { "[$ip]:$port" } else { "${ip}:$port" }
+                            & $emit @{ Kind = 'reply'; Seq = $i + 1; Stamp = $stamp; Status = $status; Address = $addr; Time = $ms; Ttl = 0 }
+                        }
+                        # One probe per second, like ping.exe; wake early on Stop
+                        $last = ($count -gt 0 -and $i -ge $count - 1)
+                        while (-not $last -and -not $cancel.Stop -and ([DateTime]::UtcNow - $started).TotalMilliseconds -lt 1000) { Start-Sleep -Milliseconds 50 }
                     }
                     & $emit @{ Kind = 'end'; Text = $(if ($cancel.Stop) { "Stopped." } else { $null }) }
                 } else {
@@ -507,7 +704,7 @@ function Start-NetProbe {
                 'reply' { Add-NetPingReply $m }
                 'hop'   { Add-NetTraceHop $m }
                 'end'   { Complete-NetProbe $m.Text }
-                'error' { Reset-NetProbe $m.Text; $netProbeTitle.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush") }
+                'error' { Reset-NetProbe $m.Text "DangerBrush" }
             }
         } `
         -OnComplete {
@@ -515,50 +712,47 @@ function Start-NetProbe {
             if ($err) { Complete-NetProbe "Error: $($err.Exception.Message)" "DangerBrush" }
             Set-NetReady
             if (-not $err -and $script:netProbe.Mode -and (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue)) {
-                if ($ctx.Mode -eq "Ping") {
-                    $s = Get-PingStats -Sent $script:netProbe.Sent -Times $script:netProbe.Times
-                    $detail = "$($s.Received)/$($s.Sent) replies" + $(if ($s.Received) { " · avg $($s.Avg) ms" } else { "" })
-                    Add-ScyHomeRecent -Title "Ping to $($ctx.Target)" -Detail $detail -Kind $(if ($s.Lost) { "warn" } else { "ok" })
-                } else {
-                    $t = @($script:netProbe.LastTimes | Where-Object { $null -ne $_ })
-                    $detail = "$($netProbeRows.Children.Count) hops" + $(if ($t.Count) { " · $(($t | Measure-Object -Minimum).Minimum) ms" } else { "" })
+                if ($ctx.Mode -eq "Trace") {
+                    $t = @(foreach ($x in $script:netProbe.LastTimes) { if ($null -ne $x) { $x } })
+                    $detail = "$($script:netProbe.Hops) hops" + $(if ($t.Count) { " · $(($t | Measure-Object -Minimum).Minimum) ms" } else { "" })
                     Add-ScyHomeRecent -Title "Traceroute to $($ctx.Target)" -Detail $detail -Kind info
+                } else {
+                    $s = Get-PingStats -Sent $script:netProbe.Sent -Times $script:netProbe.Times.ToArray()
+                    $detail = "$($s.Received)/$($s.Sent) replies" + $(if ($s.Received) { " · avg $($s.Avg) ms" } else { "" })
+                    $title  = if ($ctx.Mode -eq "Tcp") { "TCP $($ctx.Target):$($ctx.Port)" } else { "Ping to $($ctx.Target)" }
+                    Add-ScyHomeRecent -Title $title -Detail $detail -Kind $(if ($s.Lost) { "warn" } else { "ok" })
                 }
             }
         } | Out-Null
 }
 
 # -- Target host -------------------------------------------------------------
-# Returns the host to ping/trace, or $null if the box holds something that isn't
+# Returns the host to probe, or $null if the box holds something that isn't
 # a hostname / IP (spaces, a leading dash and other stray characters are rejected).
 function Get-NetTargetHost {
     $h = $netHostBox.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($h)) { return "8.8.8.8" }
     if ($h -match '^[A-Za-z0-9_][A-Za-z0-9.\-_:%]*$') { return $h }
-    Reset-NetProbe "Enter a hostname or IP address (e.g. example.com or 1.1.1.1)."
+    Reset-NetProbe "Enter a hostname or IP address (e.g. example.com or 1.1.1.1)." "WarningBrush"
     return $null
 }
 
-# -- Ping --------------------------------------------------------------------
-function Invoke-NetPing {
+# -- Start / Stop ------------------------------------------------------------
+function Invoke-NetProbe {
     $h = Get-NetTargetHost
     if (-not $h) { return }
-    Start-NetProbe -Mode Ping -Target $h
+    $port = 0
+    if ($script:netOpt.Mode -eq "Tcp" -and
+        (-not [int]::TryParse($netPortBox.Text.Trim(), [ref]$port) -or $port -lt 1 -or $port -gt 65535)) {
+        Reset-NetProbe "Enter a port between 1 and 65535." "WarningBrush"
+        return
+    }
+    Start-NetProbe -Mode $script:netOpt.Mode -Target $h -Count $script:netOpt.Count -Family $script:netOpt.Family -Port $port
 }
 
-$btnNetPing.Add_Click({ Invoke-NetPing })
-
-# -- Traceroute --------------------------------------------------------------
-function Invoke-NetTrace {
-    $h = Get-NetTargetHost
-    if (-not $h) { return }
-    Start-NetProbe -Mode Trace -Target $h
-}
-
-$btnNetTrace.Add_Click({ Invoke-NetTrace })
-
-# -- Stop --------------------------------------------------------------------
-$btnNetStop.Add_Click({ $script:netCancel.Stop = $true })
+$btnNetRun.Add_Click({
+    if ($script:netRunning) { $script:netCancel.Stop = $true } else { Invoke-NetProbe }
+})
 
 # -- Speed test --------------------------------------------------------------
 # Latency (median of small requests on one kept-alive connection), then download

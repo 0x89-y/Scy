@@ -446,13 +446,14 @@ function Apply-NavLayout {
     # cy-design: pane fills the window edge-to-edge (no floating margin)
     $tc.Margin    = [System.Windows.Thickness]::new(0)
     $tc.Padding   = [System.Windows.Thickness]::new(0)
-    $headerMargin = [System.Windows.Thickness]::new(16, 4, 0, 8)
+    # No bottom margin: the selected tab's underline sits on the band's hairline
+    $headerMargin = [System.Windows.Thickness]::new(16, 4, 0, 0)
     if ($search) {
-        # Top 6 centres the 32px search inside the ~37px tab strip band
+        # Top 5 centres the 32px search inside the ~41px tab strip band
         # (headerMargin top 4). At 14 it hung below the tabs onto the pane.
         $search.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
         $search.Width  = 260
-        $search.Margin = [System.Windows.Thickness]::new(0, 6, 20, 0)
+        $search.Margin = [System.Windows.Thickness]::new(0, 5, 20, 0)
     }
 
     # Reach into the default TabControl template and set the inner TabPanel's margin directly.
@@ -463,6 +464,20 @@ function Apply-NavLayout {
     if ($headerPanel) {
         $headerPanel.Margin              = $headerMargin
         $headerPanel.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+        # Tab strip band: surface fill + bottom hairline across the full width, behind
+        # the tabs (like the title bar), so pages sit on the darker dotted ground.
+        $root = $headerPanel.Parent
+        if ($root -is [System.Windows.Controls.Grid] -and -not $script:tabStripBand) {
+            $band = New-Object System.Windows.Controls.Border
+            $band.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+            $band.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "SurfaceBrush")
+            $band.SetResourceReference([System.Windows.Controls.Border]::BorderBrushProperty, "BorderBrush")
+            [System.Windows.Controls.Grid]::SetRow($band, [System.Windows.Controls.Grid]::GetRow($headerPanel))
+            [System.Windows.Controls.Grid]::SetColumnSpan($band, [math]::Max(1, $root.ColumnDefinitions.Count))
+            [System.Windows.Controls.Panel]::SetZIndex($band, -1)
+            $root.Children.Insert(0, $band)
+            $script:tabStripBand = $band
+        }
     }
 }
 

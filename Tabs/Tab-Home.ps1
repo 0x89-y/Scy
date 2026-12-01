@@ -150,8 +150,8 @@ function Read-ScyHomeFile {
                 $state.Recent.Add(@{ Title = [string]$r.Title; Detail = [string]$r.Detail; Kind = [string]$r.Kind; At = [string]$r.At })
             }
         }
-        # No Pins key = never edited (defaults); an empty list means "none"
-        if ($obj.PSObject.Properties['Pins']) {
+        # No Pins key or null = never edited (defaults; saved as null); an empty list means "none"
+        if ($obj.PSObject.Properties['Pins'] -and $null -ne $obj.Pins) {
             $state.Pins = [System.Collections.Generic.List[string]]::new()
             foreach ($k in @($obj.Pins)) { if ($k) { $state.Pins.Add([string]$k) } }
         }
