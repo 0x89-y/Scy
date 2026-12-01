@@ -567,7 +567,8 @@ function New-ResultRow {
     $work = @($selected | ForEach-Object { @{ Name = [string]$_.Name; Id = [string]$_.Id } })
     Start-ScyJob `
         -Variables @{ items = $work } `
-        -Context   @{ Total = $work.Count; Succeeded = [ref]0; Failed = [ref]0 } `
+        -Context   @{ Total = $work.Count; Succeeded = [ref]0; Failed = [ref]0
+                      Names = @($work | ForEach-Object { $_.Name }); Ids = @($work | ForEach-Object { $_.Id }) } `
         -Work {
             param($emit)
             $i = 0
@@ -609,6 +610,10 @@ function New-ResultRow {
             }
             if ($ctx.Total -gt 1) {
                 Show-ScyToast -Title "Scy" -Body ("Uninstall complete: " + [string]$succeeded + " removed, " + [string]$failed + " failed.")
+            }
+            if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
+                $title = if ($ctx.Total -gt 1) { "Uninstalled $succeeded of $($ctx.Total) apps" } elseif ($succeeded -eq 1) { "Uninstalled " + $ctx.Names[0] } else { "Couldn't uninstall " + $ctx.Names[0] }
+                Add-ScyHomeRecent -Title $title -Detail ($ctx.Ids -join ", ") -Kind $(if ($failed -gt 0) { "warn" } else { "ok" })
             }
         } | Out-Null
 })

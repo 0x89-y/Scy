@@ -1,7 +1,8 @@
 {
     "group": "Privacy & Telemetry",
-    "description": "Disables Windows diagnostic data collection",
+    "description": "Cuts Windows diagnostic data to the minimum: off (Security level) on Enterprise and Education, Required only on Home and Pro",
     "requiresAdmin": true,
+    "takesEffect": "reboot",
     "check": [
         { "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "name": "AllowTelemetry", "value": 0 },
         { "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection", "name": "AllowTelemetry", "value": 0 }

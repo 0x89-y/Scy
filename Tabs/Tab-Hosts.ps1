@@ -20,6 +20,7 @@ $hostsNewComment   = Find "HostsNewComment"
 # hashtables in both lists, so a toggle or remove applies to both.
 $script:hostsLines   = [System.Collections.Generic.List[hashtable]]::new()
 $script:hostsEntries = [System.Collections.Generic.List[hashtable]]::new()
+$script:hostsDirty   = $false   # unsaved toggles, adds or removes
 
 function Test-HostsIp {
     param([string]$Value)
@@ -29,14 +30,39 @@ function Test-HostsIp {
             [System.Net.IPAddress]::TryParse($Value, [ref]$ip))
 }
 
+# -- Encoding --------------------------------------------------------
+# The hosts file is often ANSI; reading it as UTF-8 and writing it back corrupted
+# non-ASCII comments. BOM -> that encoding; valid UTF-8 -> UTF-8 without BOM;
+# otherwise the system ANSI code page. Save writes back in the same encoding.
+function Get-HostsFileEncoding {
+    param([byte[]]$Bytes)
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { return New-Object System.Text.UTF8Encoding($true) }
+    if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) { return New-Object System.Text.UnicodeEncoding($false, $true) }
+    if ($Bytes.Length -ge 2 -and $Bytes[0] -eq 0xFE -and $Bytes[1] -eq 0xFF) { return New-Object System.Text.UnicodeEncoding($true, $true) }
+    try {
+        (New-Object System.Text.UTF8Encoding($false, $true)).GetString($Bytes) | Out-Null   # throws on invalid UTF-8
+        return New-Object System.Text.UTF8Encoding($false)
+    } catch {
+        return [System.Text.Encoding]::Default   # ANSI code page on Windows PowerShell
+    }
+}
+
 # -- Parse the hosts file -----------------------------------------
 # Each line keeps its Raw text so saving only rewrites entries the user changed;
 # comments, blank lines and anything unparseable are written back untouched.
+# Sets $script:hostsEncoding for the write-back.
 function Read-HostsFile {
     $lines = [System.Collections.Generic.List[hashtable]]::new()
+    $script:hostsEncoding = New-Object System.Text.UTF8Encoding($false)
     if (-not (Test-Path $hostsPath)) { return ,$lines }
 
-    foreach ($line in [System.IO.File]::ReadAllLines($hostsPath)) {
+    $bytes = [System.IO.File]::ReadAllBytes($hostsPath)
+    $script:hostsEncoding = Get-HostsFileEncoding $bytes
+    $skip   = $script:hostsEncoding.GetPreamble().Length   # non-zero only when the file has that BOM
+    $reader = New-Object System.IO.StringReader($script:hostsEncoding.GetString($bytes, $skip, $bytes.Length - $skip))
+    $fileLines = while ($null -ne ($l = $reader.ReadLine())) { $l }   # same line splitting as ReadAllLines
+
+    foreach ($line in $fileLines) {
         $item     = @{ Raw = $line; IsEntry = $false }
         $content  = $line.Trim()
         $disabled = $false
@@ -101,8 +127,8 @@ function New-HostsRow {
     $cb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $cb.Tag               = $Entry
     [System.Windows.Controls.Grid]::SetColumn($cb, 0)
-    $cb.Add_Checked({   param($s,$e); $s.Tag.Enabled = $true  })
-    $cb.Add_Unchecked({ param($s,$e); $s.Tag.Enabled = $false })
+    $cb.Add_Checked({   param($s,$e); $s.Tag.Enabled = $true;  $script:hostsDirty = $true })
+    $cb.Add_Unchecked({ param($s,$e); $s.Tag.Enabled = $false; $script:hostsDirty = $true })
 
     # Col 1 - IP address
     $ipText                   = New-Object System.Windows.Controls.TextBlock
@@ -169,6 +195,7 @@ function Remove-HostsEntry {
     $script:hostsEntries.Remove($Row.Entry) | Out-Null
     $script:hostsLines.Remove($Row.Entry)   | Out-Null
     $hostsEntriesPanel.Children.Remove($Row.Border)
+    $script:hostsDirty = $true
     $hostsStatusText.Text = "$($script:hostsEntries.Count) entries  (unsaved)"
     $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "WarningBrush")
 }
@@ -191,6 +218,7 @@ function Load-HostsEntries {
         $script:hostsLines   = Read-HostsFile
         $script:hostsEntries = [System.Collections.Generic.List[hashtable]]::new()
         foreach ($l in $script:hostsLines) { if ($l.IsEntry) { $script:hostsEntries.Add($l) } }
+        $script:hostsDirty = $false
         Refresh-HostsPanel
     } catch {
         $hostsStatusText.Text = "Error loading: $_"
@@ -199,16 +227,27 @@ function Load-HostsEntries {
 }
 
 # -- Write entries back to disk -----------------------------------
+# Timestamped backup next to the file (hosts.scy-yyyyMMdd-HHmmss.bak), newest 5 kept.
 function Save-HostsFile {
     try {
-        $out = ConvertTo-HostsFileLines $script:hostsLines
-        if (Test-Path $hostsPath) { Copy-Item $hostsPath "$hostsPath.scy.bak" -Force }
-        # No BOM: some tools misread a BOM'd first line of the hosts file.
-        [System.IO.File]::WriteAllLines($hostsPath, [string[]]@($out), (New-Object System.Text.UTF8Encoding($false)))
+        $out    = ConvertTo-HostsFileLines $script:hostsLines
+        $backup = $null
+        if (Test-Path $hostsPath) {
+            $backup = "hosts.scy-$(Get-Date -Format 'yyyyMMdd-HHmmss').bak"
+            Copy-Item $hostsPath (Join-Path (Split-Path $hostsPath) $backup) -Force
+            Get-ChildItem (Split-Path $hostsPath) -Filter 'hosts.scy-*.bak' -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending | Select-Object -Skip 5 | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+        # Same encoding as read (a UTF-8 file stays BOM-less unless it had one)
+        $enc = if ($script:hostsEncoding) { $script:hostsEncoding } else { New-Object System.Text.UTF8Encoding($false) }
+        [System.IO.File]::WriteAllLines($hostsPath, [string[]]@($out), $enc)
         Clear-DnsClientCache -ErrorAction SilentlyContinue
         Load-HostsEntries
-        $hostsStatusText.Text = "Saved (backup: hosts.scy.bak)"
+        $hostsStatusText.Text = if ($backup) { "Saved (backup: $backup)" } else { "Saved" }
         $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "SuccessBrush")
+        if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
+            Add-ScyHomeRecent -Title "Hosts file saved" -Detail "$($script:hostsEntries.Count) entries$(if ($backup) { " $([char]0x00B7) backup $backup" })" -Kind ok
+        }
     } catch {
         $hostsStatusText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
         if (Test-ScyAccessDenied $_) {
@@ -216,6 +255,7 @@ function Save-HostsFile {
             Show-AdminRequiredError "Saving the hosts file"
         } else {
             $hostsStatusText.Text = "Save failed: $_"
+            Write-ScyLog "Hosts file save failed: $_" "ERROR"
         }
     }
 }
@@ -229,7 +269,10 @@ $hostsNewComment.Add_GotFocus({  (Find "HostsNewCommentPlaceholder").Visibility 
 $hostsNewComment.Add_LostFocus({ if (-not $hostsNewComment.Text) { (Find "HostsNewCommentPlaceholder").Visibility = "Visible" } })
 
 # -- Button handlers ----------------------------------------------
-(Find "BtnHostsReload").Add_Click({ Load-HostsEntries })
+(Find "BtnHostsReload").Add_Click({
+    if ($script:hostsDirty -and (Show-ThemedDialog "Discard your unsaved changes and reload the hosts file from disk?" "Reload hosts file" "YesNo" "Warning") -ne "Yes") { return }
+    Load-HostsEntries
+})
 (Find "BtnHostsSave").Add_Click({   Save-HostsFile    })
 
 (Find "BtnHostsAddEntry").Add_Click({
@@ -257,6 +300,7 @@ $hostsNewComment.Add_LostFocus({ if (-not $hostsNewComment.Text) { (Find "HostsN
                    Comment = $comment; Enabled = $true; OrigEnabled = $true }
     $script:hostsEntries.Add($newEntry) | Out-Null
     $script:hostsLines.Add($newEntry)   | Out-Null
+    $script:hostsDirty = $true
 
     $hostsNewIP.Text      = ""
     $hostsNewHost.Text    = ""

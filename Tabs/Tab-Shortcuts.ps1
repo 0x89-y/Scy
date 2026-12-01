@@ -142,10 +142,51 @@
   # Flat list of rendered shortcut cells: @{ Button; Section; Name; Command }
   $script:shortcutElements = @()
 
+  # ── "Show hidden (N)" link (shared with Tab-RegBookmarks) ──────
+  # Hidden items aren't drawn, so without this their "Unhide" menu is unreachable.
+  # $null = nothing hidden (link collapsed); else the link text.
+  function Get-ShowHiddenLabel {
+      param([int]$Hidden, [int]$Total, [bool]$Showing)
+      if ($Hidden -le 0) { return $null }
+      if ($Showing) { return "Hide hidden ($Hidden)" }
+      if ($Hidden -ge $Total) { return "Everything here is hidden. Show hidden ($Hidden)" }
+      return "Show hidden ($Hidden)"
+  }
+
+  function New-ShowHiddenLink {
+      param([scriptblock]$OnClick, [System.Windows.Thickness]$Margin)
+      $link = New-Object System.Windows.Controls.TextBlock
+      $link.FontSize   = 12
+      $link.Margin     = $Margin
+      $link.Cursor     = [System.Windows.Input.Cursors]::Hand
+      $link.Visibility = "Collapsed"
+      $link.HorizontalAlignment = "Left"
+      $link.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "AccentBrush")
+      $link.Add_MouseLeftButtonUp($OnClick)
+      return $link
+  }
+
+  function Update-ShowHiddenLink {
+      param($Link, [int]$Hidden, [int]$Total, [bool]$Showing)
+      if (-not $Link) { return }
+      $label = Get-ShowHiddenLabel $Hidden $Total $Showing
+      $Link.Text       = [string]$label
+      $Link.Visibility = if ($label) { "Visible" } else { "Collapsed" }
+  }
+
+  $script:showHiddenShortcuts = $false
+
   # Dynamic grid columns, same rule as the Apps tiles
   $script:shortcutTileMinWidth = 220
   $__scGrid = Find "ShortcutGrid"
   if ($__scGrid) {
+      # Link sits right above the grid, built in code so Scy.xaml stays untouched.
+      $script:shortcutHiddenLink = New-ShowHiddenLink -Margin ([System.Windows.Thickness]::new(24, 0, 24, 10)) -OnClick {
+          $script:showHiddenShortcuts = -not $script:showHiddenShortcuts
+          Render-Shortcuts
+      }
+      $__scGrid.Parent.Children.Insert($__scGrid.Parent.Children.IndexOf($__scGrid), $script:shortcutHiddenLink)
+
       $__scGrid.Add_SizeChanged({
           param($s, $e)
           if ($s.ActualWidth -le 0) { return }
@@ -230,11 +271,15 @@
 
       $allGroups = Get-AllShortcutGroups
 
-      # Organize shortcuts by section
+      $hiddenCount = @($script:shortcuts | Where-Object { $_.IsHidden }).Count
+      if ($hiddenCount -eq 0) { $script:showHiddenShortcuts = $false }
+      Update-ShowHiddenLink $script:shortcutHiddenLink $hiddenCount $script:shortcuts.Count $script:showHiddenShortcuts
+
+      # Organize shortcuts by section (hidden ones only while "Show hidden" is on)
       $sections = [ordered]@{}
       foreach ($g in $allGroups) { $sections[$g] = @() }
       foreach ($shortcut in $script:shortcuts) {
-          if (-not $shortcut.IsHidden) {
+          if (-not $shortcut.IsHidden -or $script:showHiddenShortcuts) {
               $section = $shortcut.Section
               if (-not $sections.Contains($section)) { $sections[$section] = @() }
               $sections[$section] += $shortcut
@@ -246,6 +291,7 @@
 
               $btn = New-Object System.Windows.Controls.Button
               $btn.Style = $window.FindResource("ShortcutRowButton")
+              if ($shortcut.IsHidden) { $btn.Opacity = 0.5 }   # shown via "Show hidden"; right-click > Unhide
 
               $cmdDisplay = switch ($shortcut.Command) {
                   "HostsFileSpecial" { "hosts file (admin)" }
@@ -360,10 +406,10 @@
 
                   $menu = New-Object System.Windows.Controls.ContextMenu
 
-                  # Hide/Show
+                  # Hide/Unhide
                   if ($shortcutObj.IsHidden) {
                       $showItem = New-Object System.Windows.Controls.MenuItem
-                      $showItem.Header = "Show"
+                      $showItem.Header = "Unhide"
                       $showItem.Add_Click({
                           $shortcutObj.IsHidden = $false
                           Save-ShortcutsToSettings
@@ -592,11 +638,11 @@ Refresh-ShortcutGroupBox
 
 # Restore defaults
 (Find "BtnRestoreDefaults").Add_Click({
-    $result = Show-ThemedDialog "Restore all default shortcuts?" "Confirm restore" "YesNo" "Question"
+    $result = Show-ThemedDialog "Restore all default shortcuts and show every hidden shortcut?" "Confirm restore" "YesNo" "Question"
     if ($result -eq "Yes") {
         foreach ($shortcut in $script:shortcuts) {
+            $shortcut.IsHidden = $false   # custom ones too - otherwise only a full Reset could bring them back
             if ($shortcut.IsDefault) {
-                $shortcut.IsHidden = $false
                 $orig = $script:defaultShortcuts | Where-Object { $_.Name -eq $shortcut.Name } | Select-Object -First 1
                 if ($orig) { $shortcut.Section = $orig.Section; $shortcut.RequiresAdmin = [bool]$orig.RequiresAdmin }
             }

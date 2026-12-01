@@ -60,12 +60,14 @@ $hashFileBox.Add_Drop({
 # the same pass (it used to read it three times on the UI thread, freezing the
 # window on large files). $Then runs on the UI thread after a successful hash.
 $script:hashBusy = $false
+$script:hashedPath = $null   # the file the shown hashes belong to
 
 function Invoke-FileHash {
     param([string]$FilePath, [scriptblock]$Then)
-    if ($script:hashBusy) { return }
+    if ($script:hashBusy) { $hashStatus.Text = "Already hashing..."; return }
 
-    if (-not (Test-Path $FilePath -PathType Leaf)) {
+    # -LiteralPath: names like file[1].iso are not wildcards
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
         $hashStatus.Text = "File not found: $FilePath"
         $hashResultsPanel.Visibility = "Collapsed"
         $btnHashCopy.IsEnabled = $false
@@ -80,7 +82,7 @@ function Invoke-FileHash {
 
     Start-ScyJob `
         -Variables @{ path = $FilePath } `
-        -Context   @{ Then = $Then } `
+        -Context   @{ Then = $Then; Path = $FilePath } `
         -Work {
             param($emit)
             $algos = [ordered]@{
@@ -116,6 +118,7 @@ function Invoke-FileHash {
         -OnComplete {
             param($r, $err, $ctx)
             $script:hashBusy = $false
+            $script:hashedPath = $null
             if ($err) {
                 $hashStatus.Text = "Error: $($err.Exception.Message)"
                 $hashResultsPanel.Visibility = "Collapsed"
@@ -133,6 +136,7 @@ function Invoke-FileHash {
             $hashResultsPanel.Visibility = "Visible"
             $hashStatus.Text = ""
             $btnHashCopy.IsEnabled = $true
+            $script:hashedPath = $ctx.Path   # Verify/Compare re-hash when the box names another file
             if ($ctx.Then) { & $ctx.Then }
         } | Out-Null
 }
@@ -219,10 +223,10 @@ $btnHashVerify.Add_Click({
         $hashVerifyResult.Visibility = "Collapsed"
         return
     }
-    if ($hashResultsPanel.Visibility -eq "Visible") { Test-ExpectedHash; return }
-
-    # Nothing hashed yet: hash the file first, then verify once it's done
     $path = $hashFileBox.Text.Trim().Trim('"')
+    if ($hashResultsPanel.Visibility -eq "Visible" -and $path -eq $script:hashedPath) { Test-ExpectedHash; return }
+
+    # Nothing hashed yet (or the path changed): hash the file first, then verify once it's done
     if ($path) { Invoke-FileHash $path -Then { Test-ExpectedHash } }
 })
 
@@ -278,11 +282,11 @@ function Show-HashComparison {
 }
 
 $btnHashCompare.Add_Click({
-    if ($script:hashBusy) { return }
-    if ($hashResultsPanel.Visibility -eq "Visible") { Compare-WithSecondFile; return }
-
-    # First file not hashed yet: hash it, then ask for the second one
+    if ($script:hashBusy) { $hashStatus.Text = "Already hashing..."; return }
     $path = $hashFileBox.Text.Trim().Trim('"')
+    if ($hashResultsPanel.Visibility -eq "Visible" -and $path -eq $script:hashedPath) { Compare-WithSecondFile; return }
+
+    # First file not hashed yet (or the path changed): hash it, then ask for the second one
     if ($path) { Invoke-FileHash $path -Then { Compare-WithSecondFile } }
     else { $hashCompareResult.Visibility = "Collapsed" }
 })

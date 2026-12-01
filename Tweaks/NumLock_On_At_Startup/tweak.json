@@ -1,6 +1,8 @@
 {
     "group": "Input & Accessibility",
     "description": "Enable NumLock by default at the login screen",
+    "requiresAdmin": true,
+    "takesEffect": "reboot",
     "check": [
         { "path": "Registry::HKEY_USERS\\.DEFAULT\\Control Panel\\Keyboard", "name": "InitialKeyboardIndicators", "value": "2" }
     ]

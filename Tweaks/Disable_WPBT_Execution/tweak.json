@@ -2,6 +2,7 @@
     "group": "System",
     "description": "Prevents the firmware vendor from running programs at boot via the Windows Platform Binary Table",
     "requiresAdmin": true,
+    "takesEffect": "reboot",
     "check": [
         { "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager", "name": "DisableWpbtExecution", "value": 1 }
     ]

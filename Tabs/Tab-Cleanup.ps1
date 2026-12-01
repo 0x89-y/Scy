@@ -226,6 +226,12 @@ $btnScan.Add_Click({
         $cleanTempTotal.Visibility = "Visible"
         Update-CleanTotal
 
+        if (Get-Command Set-ScyHomeFact -ErrorAction SilentlyContinue) {
+            $found = 0L
+            foreach ($label in $scanData.Keys) { $found += [long]$scanData[$label].SizeBytes }
+            Set-ScyHomeFact -Key "cleanup" -Value @{ Bytes = $found }
+        }
+
         $btnClean.IsEnabled = $true
 
         Set-ReadyStatus
@@ -286,19 +292,10 @@ $btnClean.Add_Click({
     # Warn if Windows.old is selected; deletion is irreversible
     $winOldCb = $script:cleanCheckboxes["Windows.old"]
     if (($null -eq $winOldCb -or $winOldCb.IsChecked) -and (Test-Path "$env:SystemDrive\Windows.old")) {
-        $warnOld = Show-ThemedDialog "Deleting Windows.old is permanent. You will no longer be able to roll back to your previous Windows installation. Are you sure?" "Warning: irreversible" "YesNo" "Warning"
+        $warnOld = Show-ThemedDialog "Deleting Windows.old is permanent. You will no longer be able to roll back to your previous Windows installation.`n`nTaking ownership of its files can take several minutes. Are you sure?" "Warning: irreversible" "YesNo" "Warning"
         if ($warnOld -ne "Yes") { return }
     }
-
-    # Warn if Windows Update cache is selected and an update is in progress
-    $wuCb = $script:cleanCheckboxes["Windows Update"]
-    if ($null -eq $wuCb -or $wuCb.IsChecked) {
-        $wuService = Get-Service -Name wuauserv -ErrorAction SilentlyContinue
-        if ($wuService -and $wuService.Status -eq 'Running') {
-            $warnWu = Show-ThemedDialog "Windows Update is currently running. Deleting its cache now may corrupt the active download. Proceed anyway?" "Warning" "YesNo" "Warning"
-            if ($warnWu -ne "Yes") { return }
-        }
-    }
+    # Windows Update cache: the job stops wuauserv/BITS while deleting and restarts them.
 
     Set-BusyStatus "Cleaning..."
     $cleanTempStatus.Text       = "Cleaning..."
@@ -354,15 +351,22 @@ $btnClean.Add_Click({
 
         # Freed = measured after deleting (locked / protected files stay behind)
         $totalFreed = 0L
+        $remaining  = 0L
         $needAdmin  = @()
         $inUse      = 0
+        $notRemoved = @()
         foreach ($item in $result) {
             if ($item.Skip) {
                 $cleanTempRows.Children.Add((New-PathRow $item.Label 0L $item.Alternate $false $false)) | Out-Null
             } else {
                 $totalFreed += $item.Freed
+                $remaining  += [Math]::Max(0L, [long]$item.SizeBytes - $item.Freed)
                 $row = New-PathRow $item.Label $item.Freed $item.Alternate $false $false
-                if ($item.Denied) {
+                if ($item.Remained) {
+                    $notRemoved += $item.Label
+                    $row.ToolTip = "Could not be fully removed" + $(if ($item.Note) { " ($($item.Note))" } else { "" })
+                    Write-ScyLog "Cleanup: $($item.Label) not fully removed. $($item.Note)" "WARN"
+                } elseif ($item.Denied) {
                     $needAdmin += $item.Label
                     $row.ToolTip = "Some files here need administrator rights"
                 } elseif ($item.InUse -gt 0) {
@@ -375,8 +379,14 @@ $btnClean.Add_Click({
 
         $cleanTempTotal.Text        = Format-Size $totalFreed
         $cleanTempTotal.Visibility  = "Visible"
-        $cleanTempStatus.Text       = "Freed $(Format-Size $totalFreed)" + $(if ($inUse -gt 0) { " - some files were in use and skipped" } else { "" })
-        $cleanTempStatus.Foreground = $window.Resources["SuccessBrush"]
+        $cleanTempStatus.Text       = "Freed $(Format-Size $totalFreed)" +
+                                      $(if ($notRemoved.Count -gt 0) { " - $($notRemoved -join ', ') could not be fully removed" }
+                                        elseif ($inUse -gt 0) { " - some files were in use and skipped" } else { "" })
+        $cleanTempStatus.Foreground = $window.Resources[$(if ($notRemoved.Count -gt 0) { "WarningBrush" } else { "SuccessBrush" })]
+        if (Get-Command Set-ScyHomeFact -ErrorAction SilentlyContinue) { Set-ScyHomeFact -Key "cleanup" -Value @{ Bytes = [long]$remaining } }
+        if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
+            Add-ScyHomeRecent -Title "Cleanup" -Detail "Freed $(Format-Size $totalFreed)" -Kind $(if ($notRemoved.Count -gt 0) { "warn" } else { "ok" })
+        }
         if ($needAdmin.Count -gt 0) {
             Show-AdminRequiredError ("Cleaning " + ($needAdmin -join ", "))
         }
@@ -401,23 +411,88 @@ $btnClean.Add_Click({
                 if ($null -eq $sum) { return 0L }
                 return [long]$sum
             }
+            # takeown's /D answer is localized (Y, J, O, S...); its own /? text quotes it.
+            # shortcut: falls back to "Y" if the help text isn't in that shape; on such a locale
+            # takeown rejects /D, little gets removed and the row says so. Upgrade if reported.
+            function Get-TakeownYesAnswer {
+                param([string[]]$HelpText)
+                if (($HelpText -join "`n") -match '(?m)^\s+/D\s[\s\S]*?"(\p{L})"') { return $Matches[1] }
+                return 'Y'
+            }
+            # Windows.old belongs to TrustedInstaller, so Remove-Item stops partway (and in
+            # PS 5.1 follows junctions). Take ownership, grant Administrators, then rd, which
+            # never follows links. Sets $Item.SizeBytes to the size measured just before rd.
+            function Remove-WindowsOld {
+                param([string]$Dir, [hashtable]$Item)
+                & $emit "Taking ownership of Windows.old (this can take several minutes)..."
+                $yes = Get-TakeownYesAnswer @(& takeown.exe /? 2>$null)
+                $null = & takeown.exe /F $Dir /R /A /D $yes /SKIPSL 2>&1
+                # icacls /T follows junctions (even with /L) into the live profile, so unlink
+                # every reparse point first and skip the grant unless the whole tree was checked.
+                & $emit "Removing junctions in Windows.old..."
+                $safe  = $true
+                $stack = [System.Collections.Generic.Stack[string]]::new()
+                $stack.Push($Dir)
+                while ($safe -and $stack.Count -gt 0) {
+                    $d = $stack.Pop()
+                    try { $entries = [System.IO.DirectoryInfo]::new($d).GetFileSystemInfos() }
+                    catch {
+                        $null = & takeown.exe /F $d /A 2>&1
+                        $null = & icacls.exe $d /grant '*S-1-5-32-544:F' /C /Q 2>&1
+                        try { $entries = [System.IO.DirectoryInfo]::new($d).GetFileSystemInfos() }
+                        catch { $Item.Note = "couldn't read $d"; $safe = $false; break }
+                    }
+                    foreach ($en in $entries) {
+                        if ($en.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                            try { $en.Delete() } catch { $Item.Note = "couldn't unlink $($en.FullName)"; $safe = $false; break }
+                        } elseif ($en -is [System.IO.DirectoryInfo]) {
+                            $stack.Push($en.FullName)
+                        }
+                    }
+                }
+                # Not elevated (or a folder stayed locked): delete nothing rather than leave
+                # a half-removed Windows.old; Denied makes the UI show the admin-required error.
+                if (-not $safe) { $Item.Denied = $true; return }
+                & $emit "Granting Administrators access to Windows.old..."
+                $null = & icacls.exe $Dir /grant '*S-1-5-32-544:F' /T /C /Q 2>&1
+                $Item.SizeBytes = Get-DirSize $Dir
+                & $emit "Deleting Windows.old..."
+                $null = & cmd.exe /c rd /s /q $Dir 2>&1
+                $Item.Remained = Test-Path -LiteralPath $Dir
+            }
             $i = 0
             foreach ($item in $worklist) {
-                $item.Freed = 0L; $item.Denied = $false; $item.InUse = 0
+                $item.Freed = 0L; $item.Denied = $false; $item.InUse = 0; $item.Remained = $false; $item.Note = $null
                 if ($item.Skip) { continue }
                 $i++
                 & $emit @{ Index = $i; Label = $item.Label }
                 $errs = @()
-                foreach ($p in $item.Paths) {
-                    if (-not (Test-Path -LiteralPath $p)) { continue }
-                    $e = $null
-                    if ($item.DeleteSelf) {
-                        Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable e
-                    } else {
-                        Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue |
-                            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable e
+                # Windows Update: stop the services that hold the download cache open,
+                # and bring back only those that were running, even if deleting fails.
+                $restart = @()
+                try {
+                    if ($item.Label -eq 'Windows Update') {
+                        foreach ($svc in @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue)) {
+                            if ($svc.Status -ne 'Running') { continue }
+                            $restart += $svc.Name
+                            Stop-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue
+                        }
                     }
-                    $errs += @($e)
+                    foreach ($p in $item.Paths) {
+                        if (-not (Test-Path -LiteralPath $p)) { continue }
+                        $e = @()
+                        if ($item.Label -eq 'Windows.old') {
+                            Remove-WindowsOld $p $item
+                        } elseif ($item.DeleteSelf) {
+                            Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable e
+                        } else {
+                            Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue |
+                                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable e
+                        }
+                        $errs += @($e)
+                    }
+                } finally {
+                    foreach ($n in $restart) { Start-Service -Name $n -ErrorAction SilentlyContinue }
                 }
                 # Classify by category/exception type, not (localized) message text
                 foreach ($er in $errs) {
@@ -449,20 +524,12 @@ $btnEmptyRecycleBin.Add_Click({
         $btnEmptyRecycleBin.IsEnabled = $true
 
         if ($err) {
-            if ($err.Exception.Message -like "*cannot find the path*") {
-                $recycleBinStatus.Text       = "Already empty"
-                $recycleBinStatus.Foreground = $window.Resources["SuccessBrush"]
-                $recycleBinResult.Text       = [char]0x2714
-                $recycleBinResult.Foreground = $window.Resources["SuccessBrush"]
-                $recycleBinSize.Text         = "0 B"
-            } else {
-                $recycleBinStatus.Text       = "Failed: $err"
-                $recycleBinStatus.Foreground = $window.Resources["DangerBrush"]
-                $recycleBinResult.Text       = [char]0x2716
-                $recycleBinResult.Foreground = $window.Resources["DangerBrush"]
-            }
+            $recycleBinStatus.Text       = "Failed: $err"
+            $recycleBinStatus.Foreground = $window.Resources["DangerBrush"]
+            $recycleBinResult.Text       = [char]0x2716
+            $recycleBinResult.Foreground = $window.Resources["DangerBrush"]
         } else {
-            $recycleBinStatus.Text       = "Emptied successfully"
+            $recycleBinStatus.Text       = if ($result -eq "Empty") { "Already empty" } else { "Emptied successfully" }
             $recycleBinStatus.Foreground = $window.Resources["SuccessBrush"]
             $recycleBinResult.Text       = [char]0x2714
             $recycleBinResult.Foreground = $window.Resources["SuccessBrush"]
@@ -476,7 +543,13 @@ $btnEmptyRecycleBin.Add_Click({
     Start-ScyJob `
         -Work {
             param($emit)
+            # Clear-RecycleBin throws on an empty bin with a localized message, so count
+            # first (shell namespace 10 = the Recycle Bin of every drive).
+            $count = -1
+            try { $count = (New-Object -ComObject Shell.Application).Namespace(10).Items().Count } catch { }
+            if ($count -eq 0) { return "Empty" }
             Clear-RecycleBin -Force -ErrorAction Stop
+            return "Emptied"
         } `
         -OnComplete $onDone | Out-Null
 })

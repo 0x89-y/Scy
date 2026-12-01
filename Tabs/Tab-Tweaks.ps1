@@ -24,7 +24,9 @@ $tweakCheckboxes = @{}   # folderPath -> @{ CheckBox; ApplyScript; RevertScript 
 # Before applying, the current values are saved to %APPDATA%\Scy\tweak-backups,
 # and Revert puts exactly those back instead of running Revert.ps1 - unless the
 # tweak sets "snapshot": false (e.g. it removes apps or switches power plans).
-# "restartExplorer": true restarts Explorer after such a restore.
+# "restartExplorer": true makes Scy restart Explorer (once per batch) after the
+# tweak is applied or reverted - tweak scripts don't restart it themselves.
+# "takesEffect": "signout" | "reboot" marks tweaks that only work after that.
 $script:tweakBackupDir = Join-Path $script:dataDir "tweak-backups"
 
 # Current state of one registry value (reads only).
@@ -47,12 +49,18 @@ function Get-TweakState {
     param($Checks)
     $checks = @($Checks | Where-Object { $_ })
     if ($checks.Count -eq 0) { return $null }
-    $hits = 0
+    $hits = 0; $total = 0
     foreach ($c in $checks) {
         $v = Get-TweakRegValue -Path $c.path -Name $c.name
-        if ($v.ValueExisted -and [string]$v.Value -eq [string]$c.value) { $hits++ }
+        # "optional": skipped when its key doesn't exist (e.g. a service not on every build)
+        if ($c.optional -and -not $v.KeyExisted) { continue }
+        $total++
+        # "match": "regex" - value is a pattern (e.g. one entry of a ;-separated list)
+        $ok = if ($c.match -eq 'regex') { [string]$v.Value -match [string]$c.value } else { [string]$v.Value -eq [string]$c.value }
+        if ($v.ValueExisted -and $ok) { $hits++ }
     }
-    if ($hits -eq $checks.Count) { return "Applied" }
+    if ($total -eq 0) { return $null }
+    if ($hits -eq $total) { return "Applied" }
     if ($hits -gt 0) { return "Partial" }
     return "NotApplied"
 }
@@ -63,13 +71,17 @@ function Get-TweakBackupPath {
 }
 
 # Save the pre-apply values of a tweak's checked registry values. An existing
-# backup is kept: it holds the original values, from before the first apply.
+# backup is kept: it holds the original values, from before the first apply -
+# unless it lacks a value the tweak checks now (saved by an older version of it).
 # Returns $true when a new backup was written.
 function Save-TweakBackup {
     param($Row)
     if (-not $Row.Snapshot -or @($Row.Checks).Count -eq 0) { return $false }
     $file = Get-TweakBackupPath $Row.FolderName
-    if (Test-Path -LiteralPath $file) { return $false }
+    if (Test-Path -LiteralPath $file) {
+        $saved = @(Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ } | ForEach-Object { "$($_.Path)|$($_.Name)" })
+        if (-not @($Row.Checks | Where-Object { $saved -notcontains "$($_.path)|$($_.name)" })) { return $false }
+    }
     $entries = foreach ($c in @($Row.Checks)) {
         $v = Get-TweakRegValue -Path $c.path -Name $c.name
         # For a key that doesn't exist yet, remember the nearest one that does:
@@ -174,6 +186,7 @@ function Build-TweakRow {
     $description   = if ($tweakMeta -and $tweakMeta.description) { $tweakMeta.description } else { $null }
     $requiresAdmin = if ($tweakMeta -and $tweakMeta.requiresAdmin) { $true } else { $false }
     $caution       = if ($tweakMeta -and $tweakMeta.caution) { $true } else { $false }
+    $takesEffect   = if ($tweakMeta -and $tweakMeta.takesEffect -in "signout", "reboot") { [string]$tweakMeta.takesEffect } else { $null }
 
     # cy-design divided-list row: flush, hairline bottom divider, 24px inset
     $border = New-Object System.Windows.Controls.Border
@@ -242,6 +255,17 @@ function Build-TweakRow {
         $nameRow.Children.Add($cautionBadge) | Out-Null
     }
 
+    if ($takesEffect) {
+        $effectText                   = New-Object System.Windows.Controls.TextBlock
+        $effectText.Text              = if ($takesEffect -eq "signout") { "Needs sign-out" } else { "Needs restart" }
+        $effectText.ToolTip           = if ($takesEffect -eq "signout") { "Takes effect after you sign out and back in" } else { "Takes effect after you restart the PC" }
+        $effectText.FontSize          = 10
+        $effectText.Margin            = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        $effectText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $effectText.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+        $nameRow.Children.Add($effectText) | Out-Null
+    }
+
     # Status note ("Partly applied", "Will be applied", ...) - set by Update-TweakFooterCounts.
     # The toggle itself shows whether the tweak is applied.
     $stateText                   = New-Object System.Windows.Controls.TextBlock
@@ -274,14 +298,23 @@ function Build-TweakRow {
     $ctxMenu              = New-Object System.Windows.Controls.ContextMenu
     $miRemove             = New-Object System.Windows.Controls.MenuItem
     $miRemove.Header      = "Remove"
-    $miRemove.Tag         = [PSCustomObject]@{ DirPath = $Dir.FullName; DisplayName = $displayName }
+    $miRemove.Tag         = [PSCustomObject]@{ DirPath = $Dir.FullName; DisplayName = $displayName; FolderName = $Dir.Name }
     $miRemove.Add_Click({
         param($mi, $e)
         $tag  = $mi.Tag
+        # Its saved original values go with it, so they must be put back first
+        $tRow = $tweakCheckboxes[$tag.DirPath]
+        if ($tRow -and $tRow.Applied) {
+            Show-ThemedDialog "'$($tag.DisplayName)' is applied. Revert it first so the original settings can be restored, then remove it." "Revert first" "OK" "Warning" | Out-Null
+            return
+        }
         $conf = Show-ThemedDialog "Remove '$($tag.DisplayName)'? This will delete its folder from disk." "Confirm remove" "YesNo" "Warning"
         if ($conf -ne "Yes") { return }
         try {
-            Remove-Item -Path $tag.DirPath -Recurse -Force
+            Remove-Item -LiteralPath $tag.DirPath -Recurse -Force
+            # Its saved values, applied marker and other files (<FolderName>.*)
+            Get-ChildItem -LiteralPath $script:tweakBackupDir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.BaseName -eq $tag.FolderName } | Remove-Item -Force -ErrorAction SilentlyContinue
             $tweakCheckboxes.Remove($tag.DirPath)
             Rebuild-TweaksPanel
         } catch {
@@ -322,6 +355,7 @@ function Build-TweakRow {
         Checks          = @(if ($tweakMeta -and $tweakMeta.check) { $tweakMeta.check })
         Snapshot        = -not ($tweakMeta -and $tweakMeta.PSObject.Properties['snapshot'] -and -not $tweakMeta.snapshot)
         RestartExplorer = [bool]($tweakMeta -and $tweakMeta.restartExplorer)
+        TakesEffect     = $takesEffect
         StateText       = $stateText
         State           = $null
         Applied         = $false   # what the system has now; the toggle shows the wanted state
@@ -607,6 +641,15 @@ function Update-TweakFooterCounts {
     }
 })
 
+# Folder name for a new tweak: only [A-Za-z0-9_-], so it can't point outside
+# Tweaks\ (e.g. "..\x"). $null when no letter or digit is left.
+function ConvertTo-TweakFolderName {
+    param([string]$Name)
+    $n = (($Name.Trim() -replace '\s+', '_') -replace '[^A-Za-z0-9_-]', '_').Trim('_')
+    if ($n -match '[A-Za-z0-9]') { return $n }
+    return $null
+}
+
 (Find "BtnCreateTweak").Add_Click({
     $name      = (Find "TweakNameBox").Text.Trim()
     $group     = (Find "TweakGroupBox").Text.Trim()
@@ -624,7 +667,11 @@ function Update-TweakFooterCounts {
         return
     }
 
-    $folderName = $name -replace '\s+', '_'
+    $folderName = ConvertTo-TweakFolderName $name
+    if (-not $folderName) {
+        Show-ThemedDialog "Please use letters or digits in the tweak name." "Invalid name" "OK" "Warning" | Out-Null
+        return
+    }
     $destDir    = Join-Path $tweaksFolder $folderName
 
     if (Test-Path $destDir) {
@@ -693,23 +740,29 @@ function Invoke-TweakChanges {
         $mode = if ($want) { "Apply" } else { "Revert" }
         $item = @{ Key = $key; Name = $row.DisplayName; Mode = $mode; Script = $null; Restore = $null
                    BackupFile = (Get-TweakBackupPath $row.FolderName); Marker = (Get-TweakMarkerPath $row.FolderName)
-                   NewBackup = $false; RestartExplorer = $row.RestartExplorer }
+                   NewBackup = $false; RestartExplorer = $row.RestartExplorer; TakesEffect = $row.TakesEffect }
 
         if ($mode -eq "Apply") {
             if (-not (Test-Path $row.ApplyScript)) { continue }
             # Remember what was there before, so Revert can put exactly that back
             try { $item.NewBackup = [bool](Save-TweakBackup $row) } catch { Write-ScyLog "Tweak backup failed for $($row.FolderName): $($_.Exception.Message)" "ERROR" }
             $item.Script = $row.ApplyScript
-        } elseif ($row.Snapshot -and (Test-Path -LiteralPath $item.BackupFile)) {
-            # Windows PowerShell's ConvertFrom-Json emits a JSON array as ONE object;
-            # piping it through ForEach-Object unrolls it into the individual entries.
-            $json = Get-Content -LiteralPath $item.BackupFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            $item.Restore = @($json | ForEach-Object { $_ })
-        } elseif (Test-Path $row.RevertScript) {
-            $item.Script = $row.RevertScript
         } else {
-            $noRevert += $row.DisplayName
-            continue
+            $restore = @()
+            if ($row.Snapshot -and (Test-Path -LiteralPath $item.BackupFile)) {
+                # Windows PowerShell's ConvertFrom-Json emits a JSON array as ONE object;
+                # piping it through ForEach-Object unrolls it into the individual entries.
+                # Only values the tweak checks now: an older version may have saved more.
+                $keys    = @($row.Checks | ForEach-Object { "$($_.path)|$($_.name)" })
+                $restore = @(Get-Content -LiteralPath $item.BackupFile -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ } |
+                             Where-Object { $keys -contains "$($_.Path)|$($_.Name)" })
+            }
+            if ($restore.Count -gt 0) { $item.Restore = $restore }
+            elseif (Test-Path $row.RevertScript) { $item.Script = $row.RevertScript }
+            else {
+                $noRevert += $row.DisplayName
+                continue
+            }
         }
         $work += $item
     }
@@ -736,7 +789,6 @@ function Invoke-TweakChanges {
                     if ($it.Restore) {
                         # Put back the values saved before the tweak was applied
                         Restore-TweakBackup -Entries $it.Restore
-                        if ($it.RestartExplorer) { $restartExplorer = $true }
                     } else {
                         # *>&1 turns non-terminating errors into records we can fail on
                         & $it.Script *>&1 | ForEach-Object {
@@ -744,10 +796,12 @@ function Invoke-TweakChanges {
                         }
                     }
                 } catch { $err = $_ }
+                if (-not $err -and $it.RestartExplorer) { $restartExplorer = $true }
                 @{ Key = $it.Key; Name = $it.Name; Mode = $it.Mode; Error = $err; BackupFile = $it.BackupFile; Marker = $it.Marker
-                   NewBackup = $it.NewBackup; Restored = [bool]$it.Restore }
+                   NewBackup = $it.NewBackup; Restored = [bool]$it.Restore; TakesEffect = $it.TakesEffect }
             }
-            # Restored Explorer settings only take effect after a restart (Windows relaunches it)
+            # These Explorer settings only take effect after a restart (Windows relaunches
+            # it). Done once here for the whole batch - tweak scripts don't restart it.
             if ($restartExplorer) { Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue }
             return ,@($results)
         } `
@@ -765,9 +819,12 @@ function Invoke-TweakChanges {
                 Show-ThemedDialog "Running the tweaks failed:`n$($err.Exception.Message)" "Tweak errors" "OK" "Error" | Out-Null
                 return
             }
-            $applied = 0; $reverted = 0; $failed = @(); $needAdmin = @()
+            $applied = 0; $reverted = 0; $failed = @(); $needAdmin = @(); $done = @(); $failedNames = @(); $signOut = @(); $reboot = @()
             foreach ($r in @($results)) {
                 if (-not $r.Error) {
+                    $done += $r.Name
+                    if ($r.TakesEffect -eq "signout")    { $signOut += $r.Name }
+                    elseif ($r.TakesEffect -eq "reboot") { $reboot  += $r.Name }
                     if ($r.Mode -eq "Apply") {
                         $applied++
                         # Marks "applied by Scy" for tweaks whose state can't be read
@@ -781,13 +838,29 @@ function Invoke-TweakChanges {
                 } else {
                     # A failed apply most likely changed nothing - don't keep a backup of it
                     if ($r.NewBackup) { Remove-Item -LiteralPath $r.BackupFile -Force -ErrorAction SilentlyContinue }
+                    $failedNames += $r.Name
                     if (Test-ScyAccessDenied $r.Error) { $needAdmin += $r.Name }
                     else { $failed += "$($r.Name): $($r.Error)" }
                 }
             }
             # Re-read the real state: toggles of anything that failed flip back
             Update-TweakStates
-            Show-TweakSummary -Applied $applied -Reverted $reverted -Failed $failed -NeedAdmin $needAdmin -NoRevert $ctx.NoRevert
+
+            # Home: recent activity + what still waits for a sign-out / restart (this session)
+            $script:tweaksPendingSignOut = @(@($script:tweaksPendingSignOut) + $signOut | Where-Object { $_ } | Select-Object -Unique)
+            $script:tweaksPendingReboot  = @(@($script:tweaksPendingReboot)  + $reboot  | Where-Object { $_ } | Select-Object -Unique)
+            if (($done.Count + $failedNames.Count) -gt 0 -and (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue)) {
+                $s = (@(if ($applied) { "applied $applied" }) + @(if ($reverted) { "reverted $reverted" })) -join ", "
+                $title = if ($s) { $s.Substring(0, 1).ToUpper() + $s.Substring(1) + $(if ($done.Count -eq 1) { " tweak" } else { " tweaks" }) } else { "Tweak changes failed" }
+                $detail = (@($done) + @($failedNames | ForEach-Object { "$_ (failed)" })) -join ", "
+                Add-ScyHomeRecent -Title $title -Detail $detail -Kind $(if ($failedNames.Count) { "warn" } else { "ok" })
+            }
+            if (($signOut.Count + $reboot.Count) -gt 0 -and (Get-Command Set-ScyHomeFact -ErrorAction SilentlyContinue)) {
+                Set-ScyHomeFact -Key "tweaks" -Value @{ PendingSignOut = [string[]]$script:tweaksPendingSignOut; PendingReboot = [string[]]$script:tweaksPendingReboot }
+            }
+
+            Show-TweakSummary -Applied $applied -Reverted $reverted -Failed $failed -NeedAdmin $needAdmin -NoRevert $ctx.NoRevert `
+                              -PendingSignOut $signOut -PendingReboot $reboot
         } | Out-Null
 }
 
@@ -802,8 +875,10 @@ function Set-TweakMarker {
 }
 
 function Show-TweakSummary {
-    param([int]$Applied, [int]$Reverted, [string[]]$Failed = @(), [string[]]$NeedAdmin = @(), [string[]]$NoRevert = @())
+    param([int]$Applied, [int]$Reverted, [string[]]$Failed = @(), [string[]]$NeedAdmin = @(), [string[]]$NoRevert = @(),
+          [string[]]$PendingSignOut = @(), [string[]]$PendingReboot = @())
     $failed = @($Failed); $needAdmin = @($NeedAdmin); $noRevert = @($NoRevert)
+    $signOut = @($PendingSignOut | Where-Object { $_ }); $reboot = @($PendingReboot | Where-Object { $_ })
 
     $parts = @()
     $doneParts = @()
@@ -819,15 +894,17 @@ function Show-TweakSummary {
     }
     if ($failed.Count -gt 0)   { $parts += "Failed ($($failed.Count)):`n" + ($failed -join "`n") }
     if ($noRevert.Count -gt 0) { $parts += "Can't be reverted - no Revert.ps1 and no saved values ($($noRevert.Count)):`n" + (($noRevert | ForEach-Object { "  - $_" }) -join "`n") }
+    if ($signOut.Count -gt 0)  { $parts += "Sign out to finish applying: " + ($signOut -join ", ") }
+    if ($reboot.Count -gt 0)   { $parts += "Restart to finish: " + ($reboot -join ", ") }
 
     $ok = ($needAdmin.Count -eq 0 -and $failed.Count -eq 0 -and $noRevert.Count -eq 0)
-    # Success needs no dialog: the toggles already show the result
-    if ($ok) {
+    # Plain success needs no dialog: the toggles already show the result
+    if ($ok -and ($signOut.Count + $reboot.Count) -eq 0) {
         if ($parts.Count -gt 0) { $footerStatus.Text = $parts[0] }
         return
     }
-    $title = if ($needAdmin.Count -gt 0 -and $failed.Count -eq 0) { "Administrator rights required" } else { "Tweak errors" }
-    Show-ThemedDialog ($parts -join "`n`n") $title "OK" "Warning" | Out-Null
+    $title = if ($ok) { "Tweak changes" } elseif ($needAdmin.Count -gt 0 -and $failed.Count -eq 0) { "Administrator rights required" } else { "Tweak errors" }
+    Show-ThemedDialog ($parts -join "`n`n") $title "OK" $(if ($ok) { "Information" } else { "Warning" }) | Out-Null
 }
 
 (Find "BtnApplyTweaks").Add_Click({  Invoke-TweakChanges })

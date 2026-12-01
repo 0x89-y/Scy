@@ -15,6 +15,8 @@ $updateProgressLabel  = Find "UpdateProgressLabel"
 
 function Set-UpdateBadge {
     param([string]$State, [int]$Count = 0, [string]$Message = "")
+    # In the error state a click on the badge retries the check
+    $script:updateCheckFailed = ($State -eq "error")
     switch ($State) {
         "checking" {
             $updateStatusDot.Foreground  = $window.Resources["WarningBrush"]
@@ -51,8 +53,9 @@ function Set-UpdateBadge {
             $updateStatusDot.Foreground  = $window.Resources["DangerBrush"]
             $updateStatusTitle.Text      = "Couldn't check for updates"
             $updateStatusSub.Text        = $Message
-            $updateBadgeHint.Visibility  = "Collapsed"
-            $updateStatusBadge.Cursor    = $null
+            $updateBadgeHint.Text        = "Click to retry"
+            $updateBadgeHint.Visibility  = "Visible"
+            $updateStatusBadge.Cursor    = [System.Windows.Input.Cursors]::Hand
             $updatePkgList.Visibility    = "Collapsed"
         }
     }
@@ -60,6 +63,10 @@ function Set-UpdateBadge {
 
 # Toggle the package list when badge is clicked (only when updates are available)
 $updateStatusBadge.Add_MouseLeftButtonDown({
+    if ($script:updateCheckFailed) {
+        (Find "BtnCheckUpdates").RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        return
+    }
     if ($updatePkgList.Children.Count -gt 0 -or $updatePkgPanel.Children.Count -gt 0) {
         $updatePkgList.Visibility = if ($updatePkgList.Visibility -eq "Visible") { "Collapsed" } else { "Visible" }
         $updateBadgeHint.Text = if ($updatePkgList.Visibility -eq "Visible") { "▲  hide list" } else { "▼  view updates" }
@@ -102,6 +109,7 @@ function Show-UpdateResults {
         $cb = New-Object System.Windows.Controls.CheckBox
         $cb.IsChecked = $true
         $cb.Tag       = $pkg.Id
+        $cb.DataContext = $pkg   # what's left after an update run is rebuilt from this
         $cb.Margin    = New-Object System.Windows.Thickness(0, 0, 0, 2)
         $cb.Padding   = New-Object System.Windows.Thickness(6, 5, 0, 5)
 
@@ -125,6 +133,9 @@ function Show-UpdateResults {
 
     # winget's summary line can report updates the table parser couldn't read
     $count = if ($Packages.Count -gt 0) { $Packages.Count } else { $Summary }
+    if (Get-Command Set-ScyHomeFact -ErrorAction SilentlyContinue) {
+        Set-ScyHomeFact -Key "updates" -Value @{ Count = [int]$count; Names = [string[]]@($Packages | ForEach-Object { [string]$_.Name }) }
+    }
     if ($count -eq 0) { Set-UpdateBadge "uptodate"; return }
 
     Set-UpdateBadge "available" $count
@@ -152,13 +163,17 @@ $script:onUpdatesJobLine = {
         'start' {
             Set-UpdatesStatus ("Installing " + $m.Id + "...")
             $updateProgressLabel.Text = "Installing $($m.Index) of $($m.Total): $($m.Id)"
+            # "Update all" only learns the total once its listing is done
+            $updateProgressBar.IsIndeterminate = $false
+            $updateProgressBar.Maximum         = $m.Total
         }
         'done' {
             $w = Get-WingetResult $m.Code
             if ($w.Ok) {
-                if ($ctx -and $ctx.Ok) { $ctx.Ok.Value++ }
+                if ($ctx -and $null -ne $ctx.Updated) { $ctx.Updated.Add([string]$m.Id) }
                 Add-UpdatesOutput ("$($script:_uCheck) $($m.Id): $($w.Text)")
             } else {
+                if ($ctx -and $null -ne $ctx.Failed) { $ctx.Failed.Add([string]$m.Id) }
                 Add-UpdatesOutput ("$($script:_uCross) $($m.Id) failed: $($w.Text)")
             }
             $updateProgressBar.Value = $m.Index
@@ -255,6 +270,26 @@ function ConvertFrom-WingetUpgradeOutput {
     return @{ Packages = $packages; Summary = $summaryCount }
 }
 
+# What a `winget upgrade` listing means, so a failed run (unreachable source,
+# broken winget) never reads as "up to date". $Found = updates the parser read.
+#   ok      - trust the list (empty = up to date)
+#   partial - winget reported a problem but still listed updates
+#   error   - nothing usable; Message is winget's own error line
+# Runs inside the "Update all" job too (its text is handed over), and is unit-tested.
+function Get-UpdateCheckOutcome {
+    param([int]$ExitCode, [string[]]$Lines, [int]$Found)
+    $text = @($Lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' -and $_ -notmatch '^[-\\|/]$' })
+    # shortcut: English text only; localized winget is judged on its exit code alone
+    $sourceFailed = @($text | Where-Object { $_ -match 'Failed when searching source' })
+    # 0x8A150014 "no installed package found" is one way winget says there's nothing to upgrade
+    $clean = $ExitCode -eq 0 -or ('{0:X8}' -f $ExitCode) -eq '8A150014'
+    if ($clean -and $sourceFailed.Count -eq 0) { return @{ State = 'ok'; Message = '' } }
+    # Best line: the source failure, else winget's "0x8a15... : reason" line, else its first line
+    $hexLine = @($text | Where-Object { $_ -match '^0x[0-9a-f]{8}\b' })
+    $msg = if ($sourceFailed.Count) { $sourceFailed[0] } elseif ($hexLine.Count) { $hexLine[-1] } elseif ($text.Count) { $text[0] } else { 'winget exit code 0x' + ('{0:X8}' -f $ExitCode) }
+    return @{ State = $(if ($Found -gt 0) { 'partial' } else { 'error' }); Message = $msg }
+}
+
 (Find "BtnCheckUpdates").Add_Click({
     if ($script:updatesBusy) { return }
     $script:updatesBusy = $true
@@ -274,8 +309,9 @@ function ConvertFrom-WingetUpgradeOutput {
             $raw = @(winget upgrade --accept-source-agreements 2>&1 | ForEach-Object {
                 ([string]$_) -replace '\x1b\[[0-9;]*[A-Za-z]', ''
             })
+            $code   = $LASTEXITCODE
             $parsed = ConvertFrom-WingetUpgradeOutput -Lines $raw -SeparatorPattern $sepPat
-            return @{ Raw = $raw; Packages = $parsed.Packages; Summary = $parsed.Summary }
+            return @{ Raw = $raw; ExitCode = $code; Packages = $parsed.Packages; Summary = $parsed.Summary }
         } `
         -OnComplete {
             param($result, $err, $ctx)
@@ -287,8 +323,18 @@ function ConvertFrom-WingetUpgradeOutput {
                 return
             }
             Add-UpdatesOutput ($result.Raw -join "`r`n")
+            $found = [Math]::Max(@($result.Packages).Count, [int]$result.Summary)
+            $check = Get-UpdateCheckOutcome -ExitCode $result.ExitCode -Lines @($result.Raw) -Found $found
+            if ($check.State -eq 'error') {
+                Add-UpdatesOutput "`r`n$($script:_uCross) $($check.Message)"
+                Set-UpdateBadge "error" -Message $check.Message
+                return
+            }
             Add-UpdatesOutput "`r`n$($script:_uCheck) Done."
             Show-UpdateResults -Packages @($result.Packages) -Summary $result.Summary
+            if ($check.State -eq 'partial') {
+                $updateStatusSub.Text = "winget reported a problem, so this list may be incomplete: " + $check.Message
+            }
         } | Out-Null
 })
 
@@ -315,18 +361,57 @@ function ConvertFrom-WingetUpgradeOutput {
     if ($confirm -ne "Yes") { return }
 
     $pkgIds = @($selected | ForEach-Object { [string]$_.Tag })
-    $script:updatesBusy = $true
     Start-UpdatesOutput "Installing $($pkgIds.Count) selected update(s)..."
+    Start-UpdatesRun -PkgIds $pkgIds
+})
+
+(Find "BtnUpdateAll").Add_Click({
+    if ($script:updatesBusy) { return }
+    Start-UpdatesOutput "Updating all packages, one by one..."
+    Start-UpdatesRun
+})
+
+# Upgrade packages one at a time by exact ID so every result is checked:
+# `winget upgrade --all` silently skips the packages that "require explicit
+# targeting" (which the list shows) and still exits 0. With no IDs ("Update
+# all") the job lists the available updates first, like "Check for updates".
+function Start-UpdatesRun {
+    param([string[]]$PkgIds = @())
+    $script:updatesBusy = $true
     Set-UpdatesStatus "Installing updates..."
     Show-ScyProgress -Border $updateProgressBorder -Bar $updateProgressBar -Label $updateProgressLabel `
-                     -Text "Installing 1 of $($pkgIds.Count)..." -Value 0 -Max $pkgIds.Count
+                     -Text "Installing updates..." -Value $null
 
     Start-ScyJob `
-        -Variables @{ pkgIds = $pkgIds; barPat = $script:_uBarPat; streamFn = $script:wingetStreamFn } `
-        -Context   @{ Ok = [ref]0 } `
+        -Variables @{ pkgIds = $PkgIds; barPat = $script:_uBarPat; sepPat = $script:_uSepPat; streamFn = $script:wingetStreamFn
+                      parseFn   = "function ConvertFrom-WingetUpgradeOutput {${function:ConvertFrom-WingetUpgradeOutput}}"
+                      outcomeFn = "function Get-UpdateCheckOutcome {${function:Get-UpdateCheckOutcome}}" } `
+        -Context   @{ Updated = [System.Collections.Generic.List[string]]::new(); Failed = [System.Collections.Generic.List[string]]::new() } `
         -Work {
             param($emit)
             . ([scriptblock]::Create($streamFn))
+            $all = $pkgIds.Count -eq 0
+            $listed = @()
+            if ($all) {
+                . ([scriptblock]::Create($parseFn))
+                . ([scriptblock]::Create($outcomeFn))
+                & $emit @{ Kind = 'line'; Text = 'Running: winget upgrade' }
+                $raw = @(winget upgrade --accept-source-agreements 2>&1 | ForEach-Object {
+                    ([string]$_) -replace '\x1b\[[0-9;]*[A-Za-z]', ''
+                })
+                $code   = $LASTEXITCODE
+                $parsed = ConvertFrom-WingetUpgradeOutput -Lines $raw -SeparatorPattern $sepPat
+                $listed = @($parsed.Packages)
+                $check  = Get-UpdateCheckOutcome -ExitCode $code -Lines $raw -Found ([Math]::Max($listed.Count, [int]$parsed.Summary))
+                if ($check.State -eq 'error') { return @{ CheckError = $check.Message } }
+                if ($listed.Count -eq 0 -and $parsed.Summary -gt 0) {
+                    return @{ CheckError = "winget lists $($parsed.Summary) update(s) Scy couldn't read - enable Show Output for details" }
+                }
+                if ($check.State -eq 'partial') {
+                    & $emit @{ Kind = 'line'; Text = "! winget reported a problem, so the list may be incomplete: $($check.Message)" }
+                }
+                $pkgIds = @($listed | ForEach-Object { $_.Id })
+            }
             $total = $pkgIds.Count; $i = 0
             foreach ($pkgId in $pkgIds) {
                 $i++
@@ -336,7 +421,7 @@ function ConvertFrom-WingetUpgradeOutput {
                 # Success is judged on the UI side (Get-WingetResult): "already up to date" isn't a failure
                 & $emit @{ Kind = 'done'; Id = $pkgId; Index = $i; Code = $code }
             }
-            return @{ Total = $total }
+            return @{ Total = $total; All = $all; Listed = $listed }
         } `
         -OnLine $script:onUpdatesJobLine `
         -OnComplete {
@@ -344,49 +429,39 @@ function ConvertFrom-WingetUpgradeOutput {
             $script:updatesBusy = $false
             Hide-ScyProgress $updateProgressBorder $updateProgressBar
             Set-ReadyStatus
-            if ($err) {
-                Add-UpdatesOutput ("$($script:_uCross) " + $err.Exception.Message)
+            $hasRecent = [bool](Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue)
+            if ($err -or $result.CheckError) {
+                $msg = if ($err) { $err.Exception.Message } else { $result.CheckError }
+                Add-UpdatesOutput ("$($script:_uCross) " + $msg)
+                if ($result.CheckError) { Set-UpdateBadge "error" -Message $msg }
+                if ($hasRecent) { Add-ScyHomeRecent -Title "Updates failed" -Detail $msg -Kind warn }
                 return
             }
-            $ok = $ctx.Ok.Value
-            Add-UpdatesOutput "`r`n$($script:_uCheck) All done: $ok of $($result.Total) updated."
-            $updatePkgPanel.Children.Clear()
-            Set-UpdateBadge "updated"
-            Show-ScyToast -Title "Scy" -Body "Updates finished: $ok of $($result.Total) installed."
-        } | Out-Null
-})
 
-(Find "BtnUpdateAll").Add_Click({
-    if ($script:updatesBusy) { return }
-    $script:updatesBusy = $true
-    Set-UpdatesStatus "Updating all packages..."
-    Start-UpdatesOutput "Running: winget upgrade --all"
-    Show-ScyProgress -Border $updateProgressBorder -Bar $updateProgressBar -Label $updateProgressLabel `
-                     -Text "Updating all packages..." -Value $null
-
-    Start-ScyJob `
-        -Variables @{ barPat = $script:_uBarPat; streamFn = $script:wingetStreamFn } `
-        -Work {
-            param($emit)
-            . ([scriptblock]::Create($streamFn))
-            $code = Invoke-WingetStreamed -Emit $emit -BarPattern $barPat -WingetArgs @(
-                # Same scope as "Check for updates" (no --include-unknown), so it updates what the list showed
-                'upgrade', '--all', '--accept-package-agreements', '--accept-source-agreements')
-            return @{ ExitCode = $code }
-        } `
-        -OnLine $script:onUpdatesJobLine `
-        -OnComplete {
-            param($result, $err, $ctx)
-            $script:updatesBusy = $false
-            Hide-ScyProgress $updateProgressBorder $updateProgressBar
-            Set-ReadyStatus
-            if ($err) {
-                Add-UpdatesOutput ("$($script:_uCross) " + $err.Exception.Message)
+            if ($result.Total -eq 0) {   # "Update all" found nothing to update
+                Add-UpdatesOutput "`r`n$($script:_uCheck) Nothing to update."
+                Show-UpdateResults -Packages @() -Summary 0
                 return
             }
-            Add-UpdatesOutput "`r`n$($script:_uCheck) Done."
-            $updatePkgPanel.Children.Clear()
-            Set-UpdateBadge "updated"
-            Show-ScyToast -Title "Scy" -Body "Update all finished."
+
+            # Only what winget confirmed leaves the list; failed and unselected updates stay
+            $updated   = @($ctx.Updated)
+            $pending   = if ($result.All) { @($result.Listed) } else { @($updatePkgPanel.Children | ForEach-Object { $_.DataContext }) }
+            $remaining = @($pending | Where-Object { $_ -and $updated -notcontains [string]$_.Id })
+            $failed    = $ctx.Failed.Count
+            $summary   = "Updated $($updated.Count)" + $(if ($failed -gt 0) { ", $failed failed" } else { "" })
+            Add-UpdatesOutput ("`r`n" + $(if ($failed -gt 0) { $script:_uCross } else { $script:_uCheck }) + " $summary.")
+            Show-UpdateResults -Packages $remaining -Summary 0
+            if ($remaining.Count -gt 0) {
+                $updateStatusSub.Text = "$summary - the rest are still listed"
+            } else {
+                Set-UpdateBadge "updated"
+                $updateStatusSub.Text = "$summary - run 'Check for Updates' to verify"
+            }
+            Show-ScyToast -Title "Scy" -Body "Updates finished: $summary."
+            if ($hasRecent) {
+                $detail = if ($failed -gt 0) { "Not updated: " + (@($ctx.Failed) -join ", ") } else { $updated -join ", " }
+                Add-ScyHomeRecent -Title $summary -Detail $detail -Kind $(if ($failed -gt 0) { "warn" } else { "ok" })
+            }
         } | Out-Null
-})
+}

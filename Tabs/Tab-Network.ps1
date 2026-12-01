@@ -146,9 +146,12 @@ $netHostBox.Add_LostFocus({
         $netHostPlaceholder.Visibility = "Visible"
     }
 })
+# Enter repeats the last mode run (Ping first); nothing while a run is active
+$script:netLastMode = "Ping"
 $netHostBox.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq [System.Windows.Input.Key]::Return) { Invoke-NetPing }
+    if ($e.Key -ne [System.Windows.Input.Key]::Return -or -not $btnNetPing.IsEnabled) { return }
+    if ($script:netLastMode -eq "Trace") { Invoke-NetTrace } else { Invoke-NetPing }
 })
 
 # -- Status helpers ----------------------------------------------------------
@@ -391,6 +394,7 @@ function Add-NetTraceHop {
     $netProbeRows.Children.Add((New-NetProbeRow -Cells $cells)) | Out-Null
     $addr = if ($m.HostName) { "$($m.HostName) [$($m.Address)]" } else { $m.Address }
     $script:netProbe.Lines += Format-TraceHop -Hop $m.Hop -Times $m.Times -Address $addr
+    $script:netProbe.LastTimes = @($m.Times)
 }
 
 # $Text: closing line ("Trace complete.", "Stopped.", ...) or $null
@@ -421,12 +425,13 @@ function Start-NetProbe {
     param([ValidateSet("Ping", "Trace")][string]$Mode, [string]$Target)
 
     $script:netCancel.Stop = $false
+    $script:netLastMode = $Mode
     Set-NetBusy $(if ($Mode -eq "Ping") { "Pinging $Target..." } else { "Tracing route to $Target..." })
     Reset-NetProbe $(if ($Mode -eq "Ping") { "Pinging $Target..." } else { "Tracing route to $Target..." })
 
     Start-ScyJob `
         -Variables @{ mode = $Mode; target = $Target; cancel = $script:netCancel } `
-        -Context   @{ Mode = $Mode } `
+        -Context   @{ Mode = $Mode; Target = $Target } `
         -Work {
             param($emit)
             # Resolve once (IPv4 preferred, like the classic tools) so every row
@@ -509,6 +514,17 @@ function Start-NetProbe {
             param($result, $err, $ctx)
             if ($err) { Complete-NetProbe "Error: $($err.Exception.Message)" "DangerBrush" }
             Set-NetReady
+            if (-not $err -and $script:netProbe.Mode -and (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue)) {
+                if ($ctx.Mode -eq "Ping") {
+                    $s = Get-PingStats -Sent $script:netProbe.Sent -Times $script:netProbe.Times
+                    $detail = "$($s.Received)/$($s.Sent) replies" + $(if ($s.Received) { " · avg $($s.Avg) ms" } else { "" })
+                    Add-ScyHomeRecent -Title "Ping to $($ctx.Target)" -Detail $detail -Kind $(if ($s.Lost) { "warn" } else { "ok" })
+                } else {
+                    $t = @($script:netProbe.LastTimes | Where-Object { $null -ne $_ })
+                    $detail = "$($netProbeRows.Children.Count) hops" + $(if ($t.Count) { " · $(($t | Measure-Object -Minimum).Minimum) ms" } else { "" })
+                    Add-ScyHomeRecent -Title "Traceroute to $($ctx.Target)" -Detail $detail -Kind info
+                }
+            }
         } | Out-Null
 }
 
@@ -999,7 +1015,7 @@ $btnNetNSLookup.Add_Click({ Invoke-NSLookup })
 
 $netNSBox.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq [System.Windows.Input.Key]::Return) { Invoke-NSLookup }
+    if ($e.Key -eq [System.Windows.Input.Key]::Return -and $btnNetNSLookup.IsEnabled) { Invoke-NSLookup }
 })
 
 $btnNetNSCopy.Add_Click({
@@ -1394,22 +1410,66 @@ function Update-DnsAdapterList {
     }
 }
 
+# -- DoH state ------------------------------------------------------------------
+# Windows 11 keeps two DoH switches: the global server table (AutoUpgrade, which it
+# ships pre-filled for 1.1.1.1, 8.8.8.8, 9.9.9.9 ... with AutoUpgrade off) and a
+# per-interface entry (what Settings > DNS over HTTPS shows):
+#   ...\InterfaceSpecificParameters\<GUID>\DohInterfaceSettings\Doh|Doh6\<server>
+# with DohFlags 1 = on, automatic (known) template; 2 = manual template. Scy sets both.
+function Get-DnsDohKeyPath {
+    param([string]$InterfaceGuid, [string]$Address)
+    $family = if ($Address.Contains(':')) { 'Doh6' } else { 'Doh' }
+    return "SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters\$InterfaceGuid\DohInterfaceSettings\$family\$Address"
+}
+
+# Either switch on = DoH; -Strict: both (the read-back after Scy turns it on)
+function Test-DnsDohActive {
+    param([string]$InterfaceGuid, [string]$Address, [switch]$Strict)
+    $known = Get-DnsClientDohServerAddress -ServerAddress $Address -ErrorAction SilentlyContinue
+    $key   = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey((Get-DnsDohKeyPath $InterfaceGuid $Address))
+    $flags = if ($key) { $key.GetValue('DohFlags'); $key.Close() }
+    $auto  = [bool]($known -and $known.AutoUpgrade)
+    if ($Strict) { return ($auto -and [bool]$flags) }
+    return ($auto -or [bool]$flags)
+}
+
+function Set-DnsDohForServer {
+    param([string]$InterfaceGuid, [string]$Address, [string]$Template, [bool]$Enable)
+    $known = Get-DnsClientDohServerAddress -ServerAddress $Address -ErrorAction SilentlyContinue
+    $path  = Get-DnsDohKeyPath $InterfaceGuid $Address
+    if ($Enable) {
+        # Pre-registered servers have to be updated, not skipped
+        if ($known) {
+            Set-DnsClientDohServerAddress -ServerAddress $Address -DohTemplate $Template -AutoUpgrade $true -AllowFallbackToUdp $true -ErrorAction Stop | Out-Null
+        } else {
+            Add-DnsClientDohServerAddress -ServerAddress $Address -DohTemplate $Template -AutoUpgrade $true -AllowFallbackToUdp $true -ErrorAction Stop | Out-Null
+        }
+        $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($path)
+        try { $key.SetValue('DohFlags', [long]1, [Microsoft.Win32.RegistryValueKind]::QWord) } finally { $key.Close() }
+    } else {
+        if ($known -and $known.AutoUpgrade) {
+            Set-DnsClientDohServerAddress -ServerAddress $Address -AutoUpgrade $false -ErrorAction Stop | Out-Null
+        }
+        # Only the automatic-template flag Scy sets; a manual template (2) is the user's own
+        $key   = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+        $flags = if ($key) { $key.GetValue('DohFlags'); $key.Close() }
+        if ($flags -eq 1) { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($path, $false) }
+    }
+}
+
 function Get-CurrentDnsForAdapter {
-    param([string]$AdapterName)
+    param([string]$AdapterName, [bool]$DohSupported)
     try {
-        $cfg = Get-DnsClientServerAddress -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction Stop
-        if ($cfg.ServerAddresses.Count -eq 0) { return "DHCP (Automatic)" }
-        $display = $cfg.ServerAddresses -join ", "
-        # Check if any of the current DNS servers have DoH registered
-        if ($script:dohSupported) {
-            $dohServers = Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue
-            $hasDoH = $false
-            foreach ($addr in $cfg.ServerAddresses) {
-                if ($dohServers | Where-Object { $_.ServerAddress -eq $addr -and $_.AutoUpgrade }) {
-                    $hasDoH = $true; break
-                }
-            }
-            if ($hasDoH) { $display += "  [DoH]" }
+        $v4 = @((Get-DnsClientServerAddress -InterfaceAlias $AdapterName -AddressFamily IPv4 -ErrorAction Stop).ServerAddresses | Where-Object { $_ })
+        # fec0:0:0:ffff::1-3 are Windows' placeholders when IPv6 has no DNS server
+        $v6 = @((Get-DnsClientServerAddress -InterfaceAlias $AdapterName -AddressFamily IPv6 -ErrorAction SilentlyContinue).ServerAddresses |
+                Where-Object { $_ -and $_ -notlike 'fec0:0:0:ffff::*' })
+        $all = @($v4) + @($v6)
+        if ($all.Count -eq 0) { return "DHCP (Automatic)" }
+        $display = $all -join ", "
+        if ($DohSupported) {
+            $guid = (Get-NetAdapter -Name $AdapterName -ErrorAction Stop).InterfaceGuid
+            if (@($all | Where-Object { Test-DnsDohActive $guid $_ }).Count) { $display += "  [DoH]" }
         }
         return $display
     } catch {
@@ -1417,12 +1477,35 @@ function Get-CurrentDnsForAdapter {
     }
 }
 
+# The DNS cmdlets are CIM calls that can take seconds, so reads and changes run
+# in a background job; it gets the functions above as text.
+function Get-DnsJobFunctions {
+    return (@('Get-DnsDohKeyPath', 'Test-DnsDohActive', 'Set-DnsDohForServer', 'Get-CurrentDnsForAdapter') |
+            ForEach-Object { "function $_ {$((Get-Item "function:$_").Definition)}" }) -join "`n"
+}
+
+function Show-DnsCurrent {
+    param([string]$Alias, [string]$Display)
+    if ([string]$dnsAdapterBox.SelectedItem -ne $Alias) { return }   # adapter changed meanwhile
+    $dnsCurrentDisplay.Text = $Display
+    Update-DnsActiveProfile -CurrentDisplay $Display
+}
+
 function Update-DnsCurrentDisplay {
-    if ($dnsAdapterBox.SelectedItem) {
-        $dns = Get-CurrentDnsForAdapter -AdapterName $dnsAdapterBox.SelectedItem
-        $dnsCurrentDisplay.Text = $dns
-        Update-DnsActiveProfile -CurrentDisplay $dns
-    }
+    $alias = [string]$dnsAdapterBox.SelectedItem
+    if (-not $alias) { return }
+    Start-ScyJob `
+        -Variables @{ alias = $alias; dohSupported = $script:dohSupported; fns = (Get-DnsJobFunctions) } `
+        -Context   @{ Alias = $alias } `
+        -Work {
+            param($emit)
+            . ([scriptblock]::Create($fns))
+            Get-CurrentDnsForAdapter $alias $dohSupported
+        } `
+        -OnComplete {
+            param($dns, $err, $ctx)
+            Show-DnsCurrent $ctx.Alias $(if ($err) { "Unknown" } else { [string]$dns })
+        } | Out-Null
 }
 
 # Map of profile-button → primary IP; "DHCP" matches the automatic state.
@@ -1461,25 +1544,6 @@ function Update-DnsActiveProfile {
     }
 }
 
-function Register-DohServer {
-    param(
-        [string]$ServerAddress,
-        [string]$DohTemplate
-    )
-    if (-not $script:dohSupported -or -not $DohTemplate) { return }
-    try {
-        # Check if already registered
-        $existing = Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue |
-            Where-Object { $_.ServerAddress -eq $ServerAddress }
-        if (-not $existing) {
-            Add-DnsClientDohServerAddress -ServerAddress $ServerAddress `
-                -DohTemplate $DohTemplate -AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop
-        }
-    } catch {
-        # Silently continue; registration may already exist via system policy
-    }
-}
-
 # Shared failure handling for DNS changes: missing admin rights get the standard
 # dialog; anything else is shown in the status line.
 function Show-DnsError {
@@ -1490,61 +1554,63 @@ function Show-DnsError {
         Show-AdminRequiredError "Changing DNS servers"
     } else {
         $dnsStatusText.Text = "Error: $ErrorRecord"
+        Write-ScyLog "DNS change failed: $ErrorRecord" "ERROR"
     }
 }
 
-function Set-DnsForAdapter {
-    param(
-        [string]$AdapterName,
-        [string]$Primary,
-        [string]$Secondary,
-        [string[]]$IPv6 = @(),
-        [string]$DohTemplate
-    )
-    try {
-        $useDoH = $dnsDoHCheckbox.IsChecked -and $script:dohSupported
-        $statusLabel = if ($useDoH) { "Applying with DoH..." } else { "Applying..." }
-        $dnsStatusText.Text       = $statusLabel
-        $dnsStatusText.Foreground = $window.Resources["WarningBrush"]
+# $Addresses empty = back to DHCP. $DohTemplate: the provider's, $null for custom servers.
+$script:dnsBusy = $false
+function Start-DnsChange {
+    param([string]$AdapterName, [string[]]$Addresses = @(), [string]$DohTemplate, [string]$Label)
+    if ($script:dnsBusy -or -not $AdapterName) { return }
+    $script:dnsBusy = $true
+    $useDoH  = [bool]$dnsDoHCheckbox.IsChecked -and $script:dohSupported
+    $isReset = @($Addresses).Count -eq 0
+    $dnsStatusText.Text = if ($isReset) { "Resetting..." } elseif ($useDoH -and $DohTemplate) { "Applying with DoH..." } else { "Applying..." }
+    $dnsStatusText.Foreground = $window.Resources["WarningBrush"]
 
-        $addresses = @($Primary)
-        if ($Secondary -and $Secondary.Trim() -ne "") { $addresses += $Secondary }
-        $addresses += @($IPv6 | Where-Object { $_ })
-
-        # Register DoH templates before setting DNS addresses
-        if ($useDoH -and $DohTemplate) {
-            foreach ($addr in $addresses) { Register-DohServer -ServerAddress $addr -DohTemplate $DohTemplate }
-        }
-
-        Set-DnsClientServerAddress -InterfaceAlias $AdapterName -ServerAddresses $addresses -ErrorAction Stop
-
-        # Flush DNS cache so new settings take effect immediately
-        Clear-DnsClientCache -ErrorAction SilentlyContinue
-
-        $resultLabel = if ($useDoH) { "Applied with DoH" } else { "Applied" }
-        $dnsStatusText.Text       = $resultLabel
-        $dnsStatusText.Foreground = $window.Resources["SuccessBrush"]
-        Update-DnsCurrentDisplay
-    } catch {
-        Show-DnsError $_
-    }
-}
-
-function Reset-DnsToDHCP {
-    param([string]$AdapterName)
-    try {
-        $dnsStatusText.Text       = "Resetting..."
-        $dnsStatusText.Foreground = $window.Resources["WarningBrush"]
-
-        Set-DnsClientServerAddress -InterfaceAlias $AdapterName -ResetServerAddresses -ErrorAction Stop
-        Clear-DnsClientCache -ErrorAction SilentlyContinue
-
-        $dnsStatusText.Text       = "Reset to DHCP"
-        $dnsStatusText.Foreground = $window.Resources["SuccessBrush"]
-        Update-DnsCurrentDisplay
-    } catch {
-        Show-DnsError $_
-    }
+    Start-ScyJob `
+        -Variables @{ alias = $AdapterName; addresses = @($Addresses); template = $DohTemplate; useDoH = $useDoH
+                      dohSupported = $script:dohSupported; fns = (Get-DnsJobFunctions) } `
+        -Context   @{ Alias = $AdapterName; Label = $Label; Reset = $isReset
+                      WantDoH = ($useDoH -and [bool]$DohTemplate); NoTemplate = ($useDoH -and -not $DohTemplate) } `
+        -Work {
+            param($emit)
+            . ([scriptblock]::Create($fns))
+            $dohOk = $false
+            if ($addresses.Count -and $dohSupported) {
+                $guid = (Get-NetAdapter -Name $alias -ErrorAction Stop).InterfaceGuid
+                # DoH first, so the first queries to the new servers are already encrypted.
+                # Unchecked turns it off for these servers; custom ones (no template) are left alone.
+                foreach ($a in $addresses) {
+                    if ($useDoH -and $template) { Set-DnsDohForServer $guid $a $template $true }
+                    elseif (-not $useDoH)       { Set-DnsDohForServer $guid $a $null $false }
+                }
+            }
+            # Reset first: setting only IPv4 servers left a previous preset's IPv6 servers active
+            Set-DnsClientServerAddress -InterfaceAlias $alias -ResetServerAddresses -ErrorAction Stop
+            if ($addresses.Count) { Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses $addresses -ErrorAction Stop }
+            Clear-DnsClientCache -ErrorAction SilentlyContinue
+            # Read back: report DoH only if every server has both switches on
+            if ($useDoH -and $template) { $dohOk = -not @($addresses | Where-Object { -not (Test-DnsDohActive $guid $_ -Strict) }).Count }
+            return @{ Display = (Get-CurrentDnsForAdapter $alias $dohSupported); DohOk = $dohOk }
+        } `
+        -OnComplete {
+            param($r, $err, $ctx)
+            $script:dnsBusy = $false
+            if ($err) { Show-DnsError $err; return }
+            $warn = ($ctx.WantDoH -and -not $r.DohOk) -or $ctx.NoTemplate
+            $dnsStatusText.Text = if ($ctx.Reset)       { "Reset to DHCP" }
+                                  elseif ($ctx.WantDoH) { if ($r.DohOk) { "Applied with DoH" } else { "Applied - DoH could not be turned on" } }
+                                  elseif ($ctx.NoTemplate) { "Applied - DoH unavailable for custom servers" }
+                                  else { "Applied" }
+            $dnsStatusText.Foreground = $window.Resources[$(if ($warn) { "WarningBrush" } else { "SuccessBrush" })]
+            Show-DnsCurrent $ctx.Alias $r.Display
+            if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
+                $title = if ($ctx.Reset) { "DNS reset to DHCP" } else { "DNS set to $($ctx.Label)" }
+                Add-ScyHomeRecent -Title $title -Detail "$($ctx.Alias) · $($r.Display)" -Kind $(if ($warn) { "warn" } else { "ok" })
+            }
+        } | Out-Null
 }
 
 # Load adapters on init (deferred for faster startup)
@@ -1561,35 +1627,16 @@ $btnDnsRefreshAdapters.Add_Click({
 })
 
 # Preset profile buttons
-$btnDnsCloudflare.Add_Click({
-    if ($dnsAdapterBox.SelectedItem) {
-        $p = $script:dnsProfiles["Cloudflare"]
-        Set-DnsForAdapter -AdapterName $dnsAdapterBox.SelectedItem -Primary $p.Primary -Secondary $p.Secondary -IPv6 $p.IPv6 -DohTemplate $p.DohTemplate
-    }
-})
-$btnDnsGoogle.Add_Click({
-    if ($dnsAdapterBox.SelectedItem) {
-        $p = $script:dnsProfiles["Google"]
-        Set-DnsForAdapter -AdapterName $dnsAdapterBox.SelectedItem -Primary $p.Primary -Secondary $p.Secondary -IPv6 $p.IPv6 -DohTemplate $p.DohTemplate
-    }
-})
-$btnDnsQuad9.Add_Click({
-    if ($dnsAdapterBox.SelectedItem) {
-        $p = $script:dnsProfiles["Quad9"]
-        Set-DnsForAdapter -AdapterName $dnsAdapterBox.SelectedItem -Primary $p.Primary -Secondary $p.Secondary -IPv6 $p.IPv6 -DohTemplate $p.DohTemplate
-    }
-})
-$btnDnsOpenDNS.Add_Click({
-    if ($dnsAdapterBox.SelectedItem) {
-        $p = $script:dnsProfiles["OpenDNS"]
-        Set-DnsForAdapter -AdapterName $dnsAdapterBox.SelectedItem -Primary $p.Primary -Secondary $p.Secondary -IPv6 $p.IPv6 -DohTemplate $p.DohTemplate
-    }
-})
-$btnDnsDHCP.Add_Click({
-    if ($dnsAdapterBox.SelectedItem) {
-        Reset-DnsToDHCP -AdapterName $dnsAdapterBox.SelectedItem
-    }
-})
+function Set-DnsProfile {
+    param([string]$Name)
+    $p = $script:dnsProfiles[$Name]
+    Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Addresses (@($p.Primary, $p.Secondary) + $p.IPv6) -DohTemplate $p.DohTemplate -Label $Name
+}
+$btnDnsCloudflare.Add_Click({ Set-DnsProfile "Cloudflare" })
+$btnDnsGoogle.Add_Click({     Set-DnsProfile "Google" })
+$btnDnsQuad9.Add_Click({      Set-DnsProfile "Quad9" })
+$btnDnsOpenDNS.Add_Click({    Set-DnsProfile "OpenDNS" })
+$btnDnsDHCP.Add_Click({       Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Label "DHCP" })
 
 # Custom DNS apply
 $btnDnsApplyCustom.Add_Click({
@@ -1612,6 +1659,6 @@ $btnDnsApplyCustom.Add_Click({
         $dnsStatusText.Foreground = $window.Resources["DangerBrush"]
         return
     }
-    Set-DnsForAdapter -AdapterName $dnsAdapterBox.SelectedItem -Primary $primary -Secondary $secondary
+    Start-DnsChange -AdapterName $dnsAdapterBox.SelectedItem -Addresses @(@($primary, $secondary) | Where-Object { $_ }) -Label "custom servers"
 })
 

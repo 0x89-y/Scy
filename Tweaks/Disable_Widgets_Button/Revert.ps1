@@ -1,2 +1,2 @@
-Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarDa" -Value 1 -Type DWord
-Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+$path = "HKLM:\SOFTWARE\Policies\Microsoft\Dsh"
+if (Test-Path $path) { Remove-ItemProperty -Path $path -Name "AllowNewsAndInterests" -ErrorAction SilentlyContinue }

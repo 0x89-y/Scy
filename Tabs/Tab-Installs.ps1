@@ -973,9 +973,9 @@ function Install-StoreSingleApp {
             param($emit)
             & $emit ("Installing " + $wingetId)
             if ($wingetSrc) {
-                & winget install --id $wingetId --source $wingetSrc --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+                & winget install --id $wingetId --exact --silent --source $wingetSrc --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
             } else {
-                & winget install --id $wingetId --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+                & winget install --id $wingetId --exact --silent --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
             }
             return @{ ExitCode = $LASTEXITCODE; Id = $wingetId }
         } `
@@ -993,15 +993,19 @@ function Install-StoreSingleApp {
                 $btn.IsEnabled = $true
                 $btn.Content   = "Install"
             }
+            $hasRecent = [bool](Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue)
             if ($err) {
+                if ($hasRecent) { Add-ScyHomeRecent -Title ("Couldn't install " + $ctx.Name) -Detail $ctx.Id -Kind warn }
                 Show-ThemedDialog ("Install error: " + $err.Exception.Message) "Error" "OK" "Error"
                 return
             }
             $w = Get-WingetResult $result.ExitCode
             if (-not $w.Ok) {
+                if ($hasRecent) { Add-ScyHomeRecent -Title ("Couldn't install " + $ctx.Name) -Detail ($ctx.Id + " - " + $w.Text) -Kind warn }
                 Show-ThemedDialog ("Couldn't install " + $ctx.Name + ":`n" + $w.Text) "Install failed" "OK" "Warning"
                 return
             }
+            if ($hasRecent) { Add-ScyHomeRecent -Title ("Installed " + $ctx.Name) -Detail $ctx.Id -Kind ok }
             $footerStatus.Text = "Scy - " + $ctx.Name + ": " + $w.Text
             # Mark installed so buttons/pills flip instantly. A full reconcile
             # happens next time the user runs the Installed-apps scan.
@@ -1038,7 +1042,7 @@ function Uninstall-StoreSingleApp {
         -Work {
             param($emit)
             & $emit ("Uninstalling " + $wingetId)
-            & winget uninstall --id $wingetId --silent --accept-source-agreements 2>&1 | Out-Null
+            & winget uninstall --id $wingetId --exact --silent --accept-source-agreements 2>&1 | Out-Null
             return @{ ExitCode = $LASTEXITCODE; Id = $wingetId }
         } `
         -OnLine {
@@ -1051,16 +1055,23 @@ function Uninstall-StoreSingleApp {
             Hide-ScyProgress $installsProgressBorder $installsProgressBar
             Set-ReadyStatus
             $btn = $ctx.Btn
-            if ($btn) { $btn.IsEnabled = $true }
+            if ($btn) {
+                $btn.IsEnabled = $true
+                $btn.Content   = "Uninstall"   # on success Refresh-StoreInstalledUi flips it to Install
+            }
+            $hasRecent = [bool](Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue)
             if ($err) {
+                if ($hasRecent) { Add-ScyHomeRecent -Title ("Couldn't uninstall " + $ctx.Name) -Detail $ctx.Id -Kind warn }
                 Show-ThemedDialog ("Uninstall error: " + $err.Exception.Message) "Error" "OK" "Error"
                 return
             }
             $w = Get-WingetResult $result.ExitCode
             if (-not $w.Ok) {
+                if ($hasRecent) { Add-ScyHomeRecent -Title ("Couldn't uninstall " + $ctx.Name) -Detail ($ctx.Id + " - " + $w.Text) -Kind warn }
                 Show-ThemedDialog ("Couldn't uninstall " + $ctx.Name + ":`n" + $w.Text) "Uninstall failed" "OK" "Warning"
                 return
             }
+            if ($hasRecent) { Add-ScyHomeRecent -Title ("Uninstalled " + $ctx.Name) -Detail $ctx.Id -Kind ok }
             # Drop from the installed set so buttons/pills flip instantly. A full
             # reconcile happens next time the user runs the Installed-apps scan.
             [void]$script:installedWingetIds.Remove([string]$ctx.Id)
@@ -1165,7 +1176,7 @@ function New-AppCard {
         $capturedBadge = $badge
         $capturedName  = $Name
         $capturedId    = $Id
-        Get-AppIconAsync -Id $Id -Name $Name -Source $Source -OnReady ({
+        Get-AppIconAsync -Id $Id -Name $Name -Source $Source -Homepage $Homepage -OnReady ({
             param($iconPath)
             if ($iconPath) {
                 Swap-BadgeToIcon -Target $capturedBadge -Path $iconPath -Size 36
@@ -1617,6 +1628,7 @@ function Get-AppIconAsync {
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][scriptblock]$OnReady,
         [string]$Source,
+        [string]$Homepage,           # curated domain/URL: skips the slow `winget show` lookup
         [switch]$Force               # bypass the auto-fetch-disable toggle (used by bulk fetch)
     )
 
@@ -1653,6 +1665,13 @@ function Get-AppIconAsync {
     }
     $global:iconPendingCallbacks[$Id] = [System.Collections.Generic.List[scriptblock]]::new()
     $global:iconPendingCallbacks[$Id].Add($OnReady) | Out-Null
+
+    if ($Homepage) {
+        $hp = if ($Homepage -match '^https?://') { $Homepage } else { "https://" + $Homepage }
+        $hpHost = $null
+        try { $hpHost = ([Uri]$hp).Host } catch {}
+        if ($hpHost) { Fetch-FaviconAsync -Id $Id -Domain $hpHost; return }
+    }
 
     # Route meta lookup through the serial coordinator
     Get-AppMetaAsync -Id $Id -Source $Source -OnReady ({
@@ -1851,7 +1870,7 @@ function Show-AppDetailPanel {
         $capturedHost    = $appDetailIconHost
         $capturedName    = $Name
         $capturedId      = $Id
-        Get-AppIconAsync -Id $Id -Name $Name -Source $Source -OnReady ({
+        Get-AppIconAsync -Id $Id -Name $Name -Source $Source -Homepage $Homepage -OnReady ({
             param($iconPath)
             if ($global:appDetailCurrentId -ne $expectedId) { return }
             if ($iconPath) {
@@ -2005,6 +2024,9 @@ function Show-StoreLanding {
 function Show-StoreCategory {
     param([string]$Category)
     if ([string]::IsNullOrWhiteSpace($Category)) { $Category = $script:storeAllCategoryLabel }
+    # Nothing to refresh until Apps has been opened once (Settings edits call this too)
+    if (-not ($script:scyTabInitDone -and $script:scyTabInitDone["Apps"])) { return }
+    $script:storeViewBuilt = $true
 
     $storeCategoryAppsPanel.Children.Clear()
     $storeCategoryName.Text = $Category      # state for refresh paths
@@ -2203,19 +2225,20 @@ $storeSearchClear.Add_Click({
 })
 $btnStoreSearchWinget.Add_Click({ Search-StoreWinget -Query $storeSearchBox.Text })
 
-# Refresh landing on startup, after the legacy Update-QuickInstalls has run.
-$window.Dispatcher.BeginInvoke([action]{
-    Show-StoreLanding
-    # Apply user's preferred default sub-tab once at startup (Settings > Apps & groups > App behavior)
-    if ($script:defaultAppsSubTab) {
+# First visit to Apps (Init list in $script:scyTabs): open the user's preferred
+# section (Settings > Apps & groups > App behavior). Builds the card grid once,
+# at idle so the window paints first; skipped if Global Search already opened a section.
+function Initialize-StoreView {
+    $window.Dispatcher.BeginInvoke([action]{
+        if ($script:storeViewBuilt) { return }
         $idx = switch ($script:defaultAppsSubTab) {
             "Installed" { 1 }
             "Updates"   { 2 }
             default     { 0 }
         }
         Set-PkgSubNav $idx
-    }
-}, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle) | Out-Null
+    }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle) | Out-Null
+}
 
 
 # ─────────────────────────────────────────────────────────────────

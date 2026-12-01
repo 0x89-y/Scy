@@ -8,6 +8,7 @@ $script:defaultRegBookmarkGroups = @("Custom")
 # ── Groups ─────────────────────────────────────────────────────
 $script:regBookmarks = [System.Collections.Generic.List[hashtable]]::new()
 $script:regBookmarkSectionElements = @{}
+$script:showHiddenRegBookmarks = $false
 
 function Get-AllRegBookmarkGroups {
     $all = [System.Collections.Generic.List[string]]::new()
@@ -102,21 +103,30 @@ function Render-RegBookmarks {
     $allGroups = Get-AllRegBookmarkGroups
     $script:regGroupOrder = @($allGroups)
 
-    # Organize bookmarks by section
+    # "Show hidden (N)" link (Get-ShowHiddenLabel etc. live in Tab-Shortcuts.ps1);
+    # rebuilt with the list, so it needs no XAML.
+    $hiddenCount = @($script:regBookmarks | Where-Object { $_.IsHidden }).Count
+    if ($hiddenCount -eq 0) { $script:showHiddenRegBookmarks = $false }
+    $hiddenLink = New-ShowHiddenLink -Margin ([System.Windows.Thickness]::new(0, 0, 0, 8)) -OnClick {
+        $script:showHiddenRegBookmarks = -not $script:showHiddenRegBookmarks
+        Render-RegBookmarks
+    }
+    Update-ShowHiddenLink $hiddenLink $hiddenCount $script:regBookmarks.Count ([bool]$script:showHiddenRegBookmarks)
+    $parentPanel.Children.Add($hiddenLink) | Out-Null
+
+    # Organize bookmarks by section (hidden ones only while "Show hidden" is on)
     $sections = [ordered]@{}
     foreach ($g in $allGroups) { $sections[$g] = @() }
     foreach ($bookmark in $script:regBookmarks) {
-        if (-not $bookmark.IsHidden) {
+        if (-not $bookmark.IsHidden -or $script:showHiddenRegBookmarks) {
             $section = $bookmark.Section
             if (-not $sections.Contains($section)) { $sections[$section] = @() }
             $sections[$section] += $bookmark
         }
     }
 
-    # Empty state
-    $totalVisible = 0
-    foreach ($k in $sections.Keys) { $totalVisible += $sections[$k].Count }
-    if ($totalVisible -eq 0) {
+    # Empty state: only when nothing exists - "everything is hidden" is the link above
+    if ($script:regBookmarks.Count -eq 0) {
         $emptyBlock              = New-Object System.Windows.Controls.TextBlock
         $emptyBlock.Text         = 'No bookmarks yet. Click "+ Add bookmark" to create one.'
         $emptyBlock.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
@@ -154,6 +164,7 @@ function Render-RegBookmarks {
             $row.Margin       = [System.Windows.Thickness]::new(0)
             $row.Cursor       = [System.Windows.Input.Cursors]::Hand
             $row.Background    = [System.Windows.Media.Brushes]::Transparent
+            if ($bookmark.IsHidden) { $row.Opacity = 0.5 }   # shown via "Show hidden"; right-click > Unhide
             $row.Add_MouseEnter({ $this.SetResourceReference([System.Windows.Controls.Border]::BackgroundProperty, "HoverSurfaceBrush") })
             $row.Add_MouseLeave({ $this.Background = [System.Windows.Media.Brushes]::Transparent })
 
@@ -233,11 +244,11 @@ function Render-RegBookmarks {
                 $moveMenu.Items.Add($newGroupItem)
                 $menu.Items.Add($moveMenu)
 
-                # Hide
+                # Hide/Unhide
                 $hideItem = New-Object System.Windows.Controls.MenuItem
-                $hideItem.Header = "Hide"
+                $hideItem.Header = if ($bm.IsHidden) { "Unhide" } else { "Hide" }
                 $hideItem.Add_Click({
-                    $bm.IsHidden = $true
+                    $bm.IsHidden = -not $bm.IsHidden
                     Save-RegBookmarksToSettings
                     Render-RegBookmarks
                 }.GetNewClosure())

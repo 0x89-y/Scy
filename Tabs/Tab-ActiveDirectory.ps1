@@ -145,7 +145,7 @@ function Update-AdBannerState {
     $ready = $script:adModuleAvailable -and $script:adDomainReachable
 
     foreach ($b in $script:adGatedButtons) {
-        $b.IsEnabled = $ready
+        $b.IsEnabled = $ready -and -not $script:adQueryRunning
     }
 
     if ($ready) {
@@ -171,6 +171,16 @@ function Update-AdBannerState {
 # Test-AdEnvironment
 
 # -- Job helpers ---------------------------------------------------------------
+# One query at a time: the query buttons are disabled while one runs (Enter in
+# the search boxes checks IsEnabled too).
+$script:adQueryRunning = $false
+function Set-AdQueryRunning {
+    param([bool]$On)
+    $script:adQueryRunning = $On
+    $ready = $script:adModuleAvailable -and $script:adDomainReachable -and -not $script:adCheckRunning
+    foreach ($b in $script:adGatedButtons) { $b.IsEnabled = $ready -and -not $On }
+}
+
 # All AD-cmdlet work runs in a worker runspace via Start-ScyJob. The runspace
 # does not inherit modules, so each Work block re-imports ActiveDirectory.
 function Invoke-AdJob {
@@ -188,6 +198,7 @@ function Invoke-AdJob {
 
     $vars2 = @{} + $Vars
     $vars2['__adAction'] = $Action
+    Set-AdQueryRunning $true
 
     Start-ScyJob `
         -Variables $vars2 `
@@ -256,6 +267,7 @@ function Invoke-AdJob {
         } `
         -OnComplete {
             param($result, $err, $ctx)
+            Set-AdQueryRunning $false
             if ($err) {
                 $ctx.Panel.Children.Add((New-InfoRow "Error" ([string]$err) "DangerBrush" $false)) | Out-Null
             }
@@ -277,6 +289,7 @@ function Invoke-AdTextJob {
 
     $vars2 = @{} + $Vars
     $vars2['__adAction'] = $Action
+    Set-AdQueryRunning $true
 
     Start-ScyJob `
         -Variables $vars2 `
@@ -304,6 +317,7 @@ function Invoke-AdTextJob {
         } `
         -OnComplete {
             param($result, $err, $ctx)
+            Set-AdQueryRunning $false
             if ($err) {
                 $ctx.Box.AppendText("`r`nError: $err`r`n")
                 $ctx.Box.ScrollToEnd()
@@ -419,7 +433,8 @@ $btnAdInstallRsat.Add_Click({
 # -- Users ---------------------------------------------------------------------
 $adUserSearchBox.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq [System.Windows.Input.Key]::Return) { $btnAdUserLookup.RaiseEvent(
+    # RaiseEvent fires even on a disabled button
+    if ($e.Key -eq [System.Windows.Input.Key]::Return -and $btnAdUserLookup.IsEnabled) { $btnAdUserLookup.RaiseEvent(
         [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)) }
 })
 
@@ -475,7 +490,8 @@ foreach ($u in $users) {
 # -- Groups --------------------------------------------------------------------
 $adGroupSearchBox.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq [System.Windows.Input.Key]::Return) { $btnAdGroupLookup.RaiseEvent(
+    # RaiseEvent fires even on a disabled button
+    if ($e.Key -eq [System.Windows.Input.Key]::Return -and $btnAdGroupLookup.IsEnabled) { $btnAdGroupLookup.RaiseEvent(
         [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)) }
 })
 
@@ -542,7 +558,8 @@ foreach ($m in $members) {
 # -- Computers -----------------------------------------------------------------
 $adComputerSearchBox.Add_KeyDown({
     param($s, $e)
-    if ($e.Key -eq [System.Windows.Input.Key]::Return) { $btnAdComputerLookup.RaiseEvent(
+    # RaiseEvent fires even on a disabled button
+    if ($e.Key -eq [System.Windows.Input.Key]::Return -and $btnAdComputerLookup.IsEnabled) { $btnAdComputerLookup.RaiseEvent(
         [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)) }
 })
 

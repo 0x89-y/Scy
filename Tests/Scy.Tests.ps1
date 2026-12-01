@@ -169,7 +169,7 @@ Describe 'Get-WingetRows (winget search table)' {
 
 Describe 'Hosts file' {
     BeforeAll {
-        . ([scriptblock]::Create((Get-ScySource 'Tabs\Tab-Hosts.ps1' -Function 'Test-HostsIp', 'Read-HostsFile', 'ConvertTo-HostsFileLines')))
+        . ([scriptblock]::Create((Get-ScySource 'Tabs\Tab-Hosts.ps1' -Function 'Test-HostsIp', 'Get-HostsFileEncoding', 'Read-HostsFile', 'ConvertTo-HostsFileLines')))
         $hostsPath = Join-Path $TestDrive 'hosts'
         $sample = @(
             '# Copyright (c) 1993-2009 Microsoft Corp.',

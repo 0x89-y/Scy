@@ -12,6 +12,8 @@ $btnSfcDismStop     = Find "BtnSfcDismStop"
 $btnToggleSfcDismLog = Find "BtnToggleSfcDismLog"
 
 $script:sfcDismProcHolder = [System.Collections.ArrayList]::new()
+# Shared with the worker: Stop sets Requested so the remaining steps don't start.
+$script:sfcDismCancel = [hashtable]::Synchronized(@{ Requested = $false })
 
 # -- Toggle output log visibility -----------------------------------------------
 $btnToggleSfcDismLog.Add_Click({
@@ -48,9 +50,10 @@ function Start-SfcDismRunner {
 
     Set-SfcDismBusy $StatusLabel
     $sfcDismOutput.Text = ""
+    $script:sfcDismCancel.Requested = $false
 
     Start-ScyJob `
-        -Variables @{ _commands = $Commands; _procHolder = $script:sfcDismProcHolder } `
+        -Variables @{ _commands = $Commands; _procHolder = $script:sfcDismProcHolder; _cancel = $script:sfcDismCancel } `
         -Work {
         param($emit)
         # UI updates travel back as messages, applied by the OnLine handler below.
@@ -126,6 +129,8 @@ function Start-SfcDismRunner {
 
             $_procHolder.Clear()
             $_procHolder.Add($p) | Out-Null
+            # Stop pressed while this step was starting: the click saw the previous process.
+            if ($_cancel.Requested) { try { $p.Kill() } catch {} }
 
             $output = [System.Text.StringBuilder]::new()
 
@@ -201,7 +206,17 @@ function Start-SfcDismRunner {
         $allResults = @()
 
         foreach ($cmd in $_commands) {
+            $toolName = if ($cmd -eq "sfc") { "SFC /scannow" } else { "DISM RestoreHealth" }
+            if ($_cancel.Requested) {
+                $allResults += @{ Tool = $toolName; Status = "Cancelled"; Color = "MutedText"; Details = @("Not started: stopped by you.") }
+                continue
+            }
             $run = RunTool $cmd
+            # A killed run exits with -1 and no result text; don't read that as a failure.
+            if ($_cancel.Requested) {
+                $allResults += @{ Tool = $toolName; Status = "Cancelled"; Color = "MutedText"; Details = @("Stopped before it finished.") }
+                continue
+            }
 
             if ($null -eq $run -or [string]::IsNullOrWhiteSpace($run.Output)) {
                 $allResults += @{ Tool = $cmd.ToUpper(); Status = "Error"; Color = "DangerBrush"; Details = @("Failed to start. Run as Administrator.") }
@@ -307,7 +322,9 @@ function Start-SfcDismRunner {
         $sfcDismResultCard.Visibility = "Visible"
         foreach ($r in $results) { Add-SfcDismResultRow $r }
 
-        if ($results | Where-Object { $_.Status -in "Failed", "Error" }) {
+        if ($results | Where-Object { $_.Status -eq "Cancelled" }) {
+            $sfcDismStatus.Text = "Cancelled"; $finalColor = "MutedText"
+        } elseif ($results | Where-Object { $_.Status -in "Failed", "Error" }) {
             $sfcDismStatus.Text = "Completed with issues"; $finalColor = "DangerBrush"
         } elseif ($results | Where-Object { $_.Status -eq "Repaired" }) {
             $sfcDismStatus.Text = "Completed -- repairs were made"; $finalColor = "WarningBrush"
@@ -317,6 +334,14 @@ function Start-SfcDismRunner {
             $sfcDismStatus.Text = "Completed -- system is healthy"; $finalColor = "SuccessBrush"
         }
         $sfcDismStatus.Foreground = $window.Resources[$finalColor]
+
+        if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
+            foreach ($r in $results) {
+                if ($r.Status -eq "Cancelled") { continue }
+                $kind = switch ($r.Status) { "Healthy" { "ok" } "Repaired" { "ok" } "Finished" { "info" } default { "warn" } }
+                Add-ScyHomeRecent -Title $(if ($r.Tool -like "SFC*") { "SFC scan" } else { "DISM repair" }) -Detail ([string]@($r.Details)[0]) -Kind $kind
+            }
+        }
 
         if ($results | Where-Object { $_.NeedsAdmin }) { Show-AdminRequiredError "Running SFC and DISM" }
     } | Out-Null
@@ -376,6 +401,8 @@ $btnSfcDismBoth.Add_Click({
 })
 
 $btnSfcDismStop.Add_Click({
+    $script:sfcDismCancel.Requested = $true
+    $sfcDismStatus.Text = "Stopping..."
     if ($script:sfcDismProcHolder.Count -gt 0) {
         $p = $script:sfcDismProcHolder[0]
         if ($p -and -not $p.HasExited) {

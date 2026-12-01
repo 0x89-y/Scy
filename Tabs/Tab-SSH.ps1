@@ -141,6 +141,14 @@ function Populate-SSHKeys {
         } | Out-Null
 }
 
+# A plain file name that stays inside ~/.ssh: no "..", separators or other
+# characters Windows rejects in file names (unit-tested)
+function Test-SSHKeyFileName {
+    param([string]$Name)
+    return ([bool]$Name -and -not $Name.Contains('..') -and $Name.Trim() -eq $Name -and
+            $Name.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -lt 0)
+}
+
 # ── Generate panel defaults ───────────────────────────────────────
 # Panel is always visible in two-column layout; set default values
 (Find "SSHKeyComment").Text  = $env:USERNAME + "@" + $env:COMPUTERNAME
@@ -154,6 +162,11 @@ function Populate-SSHKeys {
 
     if (-not $filename) {
         $sshGenerateStatus.Text = "Please enter a filename."
+        $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
+        return
+    }
+    if (-not (Test-SSHKeyFileName $filename)) {
+        $sshGenerateStatus.Text = "Enter a plain file name (no folders, '..' or \ / : * ? `" < > |)."
         $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
         return
     }
@@ -190,50 +203,72 @@ function Populate-SSHKeys {
 
     $sshGenerateStatus.Text = "Generating..."
     $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
-    $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
+    $btnSSHCreate = Find "BtnSSHCreate"
+    $btnSSHCreate.IsEnabled = $false
 
-    try {
-        # Windows PowerShell 5.1 silently drops empty-string arguments to native
-        # commands, so `-N ""` reached ssh-keygen as a bare -N and it bailed out.
-        # Build the command line ourselves (MSVCRT quoting) so it works on 5.1 and 7.
-        $quote = {
-            param([string]$s)
-            if ($s -eq '') { return '""' }
-            if ($s -notmatch '[\s"]') { return $s }
-            '"' + (($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
-        }
-        $psi = [System.Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName  = (Get-Command ssh-keygen).Source
-        # The passphrase goes on the command line: ssh-keygen only prompts on a real
-        # console, which a redirected process doesn't have. It's visible only to the
-        # user's own processes for the moment ssh-keygen runs.
-        $psi.Arguments = (@("-t", $keyType, "-C", $comment, "-f", $outPath, "-N", $passphrase) |
-                          ForEach-Object { & $quote $_ }) -join ' '
-        $psi.UseShellExecute        = $false
-        $psi.CreateNoWindow         = $true
-        $psi.RedirectStandardInput  = $true   # never block on an interactive prompt
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError  = $true
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $proc.StandardInput.Close()
-        $stderrTask = $proc.StandardError.ReadToEndAsync()
-        $result = $proc.StandardOutput.ReadToEnd() + $stderrTask.Result
-        $proc.WaitForExit()
-
-        if (Test-Path "$outPath.pub") {
-            (Find "SSHKeyPassphrase").Clear()
-            (Find "SSHKeyPassphrase2").Clear()
-            $sshGenerateStatus.Text = "Key created: $outPath" + $(if ($passphrase) { " (passphrase protected)" } else { "" })
-            $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "SuccessBrush")
-            Populate-SSHKeys
-        } else {
-            $sshGenerateStatus.Text = "Generation failed: $result"
-            $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
-        }
-    } catch {
-        $sshGenerateStatus.Text = "Error: $_"
-        $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
+    # Windows PowerShell 5.1 silently drops empty-string arguments to native
+    # commands, so `-N ""` reached ssh-keygen as a bare -N and it bailed out.
+    # Build the command line ourselves (MSVCRT quoting) so it works on 5.1 and 7.
+    $quote = {
+        param([string]$s)
+        if ($s -eq '') { return '""' }
+        if ($s -notmatch '[\s"]') { return $s }
+        '"' + (($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
     }
+    $argList = @("-t", $keyType, "-C", $comment, "-f", $outPath)
+    if (-not $passphrase) { $argList += @("-N", "") }
+
+    Start-ScyJob `
+        -Variables @{ exe = (Get-Command ssh-keygen).Source; argStr = (($argList | ForEach-Object { & $quote $_ }) -join ' '); pass = $passphrase } `
+        -Context   @{ OutPath = $outPath; HasPass = [bool]$passphrase; Button = $btnSSHCreate } `
+        -Work {
+            param($emit)
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName  = $exe
+            $psi.Arguments = $argStr
+            $psi.UseShellExecute        = $false
+            $psi.CreateNoWindow         = $true
+            $psi.RedirectStandardInput  = $true   # never block on an interactive prompt
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError  = $true
+            $askpass = $null
+            if ($pass) {
+                # Passphrase via SSH_ASKPASS (forced, OpenSSH 8.4+), not -N: command lines can be logged by process-creation auditing
+                $askpass = Join-Path $env:TEMP "scy-askpass-$([guid]::NewGuid().ToString('N')).cmd"
+                [System.IO.File]::WriteAllText($askpass, "@powershell.exe -NoProfile -NonInteractive -Command `"[Console]::Out.Write(`$env:SCY_SSH_PASS)`"`r`n")
+                $psi.EnvironmentVariables['SSH_ASKPASS']         = $askpass
+                $psi.EnvironmentVariables['SSH_ASKPASS_REQUIRE'] = 'force'
+                $psi.EnvironmentVariables['SCY_SSH_PASS']        = $pass
+            }
+            try {
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $proc.StandardInput.Close()
+                $stderrTask = $proc.StandardError.ReadToEndAsync()
+                $result = $proc.StandardOutput.ReadToEnd() + $stderrTask.Result
+                $proc.WaitForExit()
+                return $result
+            } finally {
+                if ($askpass) { Remove-Item $askpass -Force -ErrorAction SilentlyContinue }
+            }
+        } `
+        -OnComplete {
+            param($result, $err, $ctx)
+            $ctx.Button.IsEnabled = $true
+            if (-not $err -and (Test-Path "$($ctx.OutPath).pub")) {
+                (Find "SSHKeyPassphrase").Clear()
+                (Find "SSHKeyPassphrase2").Clear()
+                $sshGenerateStatus.Text = "Key created: $($ctx.OutPath)" + $(if ($ctx.HasPass) { " (passphrase protected)" } else { "" })
+                $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "SuccessBrush")
+                Populate-SSHKeys
+                if (Get-Command Add-ScyHomeRecent -ErrorAction SilentlyContinue) {
+                    Add-ScyHomeRecent -Title "SSH key generated" -Detail ("$(Split-Path $ctx.OutPath -Leaf)" + $(if ($ctx.HasPass) { " · passphrase protected" } else { "" })) -Kind ok
+                }
+            } else {
+                $sshGenerateStatus.Text = if ($err) { "Error: $err" } else { "Generation failed: $result" }
+                $sshGenerateStatus.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "DangerBrush")
+                if ($err) { Write-ScyLog "SSH key generation failed: $err" "ERROR" }
+            }
+        } | Out-Null
 })
 
 # ── Refresh button ────────────────────────────────────────────────

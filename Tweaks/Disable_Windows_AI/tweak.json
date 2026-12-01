@@ -1,11 +1,13 @@
 {
     "group": "System",
-    "description": "Removes Copilot, CoreAI and Recall, disables the AI service and Notepad AI. Removed apps must be reinstalled manually to undo",
+    "description": "Removes Copilot and CoreAI, turns off Recall, disables the AI service and Notepad AI. Revert doesn't reinstall removed apps or turn Recall back on",
     "requiresAdmin": true,
     "caution": true,
     "snapshot": false,
+    "takesEffect": "reboot",
     "check": [
-        { "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "name": "SettingsPageVisibility", "value": "hide:aicomponents" },
-        { "path": "HKLM:\\SOFTWARE\\Policies\\WindowsNotepad", "name": "DisableAIFeatures", "value": 1 }
+        { "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "name": "SettingsPageVisibility", "value": "^hide:(.*;)?aicomponents(;|$)", "match": "regex" },
+        { "path": "HKLM:\\SOFTWARE\\Policies\\WindowsNotepad", "name": "DisableAIFeatures", "value": 1 },
+        { "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WSAIFabricSvc", "name": "Start", "value": 4, "optional": true }
     ]
 }

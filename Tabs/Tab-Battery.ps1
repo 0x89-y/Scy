@@ -4,12 +4,34 @@ $batteryCapacityPanel = Find "BatteryCapacityPanel"
 $batteryHealthPanel   = Find "BatteryHealthPanel"
 $batteryHistoryPanel  = Find "BatteryHistoryPanel"
 
+# One message in every battery block: not loaded yet, loading, or failed.
+function Set-BatteryPanelsMessage {
+    param([string]$Text, [string]$BrushKey = "MutedText")
+    foreach ($p in @($batteryStatusPanel, $batteryCapacityPanel, $batteryHealthPanel, $batteryHistoryPanel)) {
+        $p.Children.Clear()
+        $tb = New-Object System.Windows.Controls.TextBlock
+        $tb.Text = $Text; $tb.FontSize = 12; $tb.TextWrapping = "Wrap"
+        $tb.Margin = [System.Windows.Thickness]::new(0, 2, 0, 2)
+        $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $BrushKey)
+        $p.Children.Add($tb) | Out-Null
+    }
+}
+Set-BatteryPanelsMessage "Not loaded yet. Use the refresh button above."
+
 function Populate-BatteryInfo {
     Set-BusyStatus "Generating battery report..."
+    Set-BatteryPanelsMessage "Loading..."
 
     Start-ScyJob `
         -Work {
             param($emit)
+
+            # Report rows carry Ac="1"/"0" (older builds: "true"/"false").
+            function Get-BatteryPowerSource {
+                param($Ac)
+                if ([string]$Ac -in '1', 'true') { return "AC" }
+                return "Battery"
+            }
 
             $battery = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
             if (-not $battery) {
@@ -45,14 +67,17 @@ function Populate-BatteryInfo {
             }
             $deviceID = $bat.DeviceID
 
-            $reportPath = Join-Path $env:TEMP "scy_battery_report.xml"
-            $null = & powercfg /batteryreport /xml /output $reportPath 2>&1
+            # Unique per run so two quick refreshes can't delete each other's report.
+            $reportPath = Join-Path $env:TEMP ("scy_battery_report_{0}.xml" -f [guid]::NewGuid().ToString("N"))
+            $pcOut = & powercfg /batteryreport /xml /output $reportPath 2>&1
 
             $designCap     = $null
             $fullChargeCap = $null
             $cycleCount    = $null
             $healthPct     = $null
             $historyData   = @()
+            $reportError   = $null
+            if (-not (Test-Path $reportPath)) { $reportError = "powercfg: " + ($pcOut | Out-String).Trim() }
 
             if (Test-Path $reportPath) {
                 try {
@@ -77,7 +102,7 @@ function Populate-BatteryInfo {
                         $recentEntries = @($usageEntries) | Select-Object -Last 15
                         foreach ($entry in $recentEntries) {
                             $ts     = $entry.Timestamp
-                            $acStr  = if ($entry.Ac -eq "true") { "AC" } else { "Battery" }
+                            $acStr  = Get-BatteryPowerSource $entry.Ac
                             $charge = $entry.ChargeCapacity
                             $full   = $entry.FullChargeCapacity
                             $pct    = if ($full -and [int]$full -gt 0) {
@@ -93,7 +118,7 @@ function Populate-BatteryInfo {
                             }
                         }
                     }
-                } catch { }
+                } catch { $reportError = $_.Exception.Message }
                 Remove-Item $reportPath -Force -ErrorAction SilentlyContinue
             }
 
@@ -110,14 +135,19 @@ function Populate-BatteryInfo {
                 CycleCount     = $cycleCount
                 HealthPct      = $healthPct
                 HistoryData    = $historyData
+                ReportError    = $reportError
             }
         } `
         -OnComplete {
             param($d, $err, $ctx)
             if ($err) {
+                Write-ScyLog "Battery info failed: $err" "ERROR"
+                Set-BatteryPanelsMessage "Couldn't read battery info: $($err.Exception.Message)" "DangerBrush"
                 Set-ReadyStatus
                 return
             }
+            if ($d.ReportError) { Write-ScyLog "Battery report: $($d.ReportError)" "WARN" }
+            $reportNote = if ($d.ReportError) { "Couldn't read the battery report: $($d.ReportError)" } else { $null }
 
             function _MakeRow {
                 param([string]$Label, [string]$Value, [string]$BrushKey = "FgBrush", [bool]$Alt = $false)
@@ -203,9 +233,9 @@ function Populate-BatteryInfo {
                 }
             } else {
                 $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = "Could not retrieve capacity data (run as Admin for full report)."
+                $tb.Text     = if ($reportNote) { $reportNote } else { "Could not retrieve capacity data (run as Admin for full report)." }
                 $tb.FontSize = 12; $tb.TextWrapping = "Wrap"
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($reportNote) { "DangerBrush" } else { "MutedText" }))
                 $batteryCapacityPanel.Children.Add($tb) | Out-Null
             }
 
@@ -346,9 +376,9 @@ function Populate-BatteryInfo {
                 }
             } else {
                 $tb = New-Object System.Windows.Controls.TextBlock
-                $tb.Text     = "No usage history available (run as Admin for full report)."
+                $tb.Text     = if ($reportNote) { $reportNote } else { "No usage history available (run as Admin for full report)." }
                 $tb.FontSize = 12; $tb.TextWrapping = "Wrap"
-                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, "MutedText")
+                $tb.SetResourceReference([System.Windows.Controls.TextBlock]::ForegroundProperty, $(if ($reportNote) { "DangerBrush" } else { "MutedText" }))
                 $batteryHistoryPanel.Children.Add($tb) | Out-Null
             }
 

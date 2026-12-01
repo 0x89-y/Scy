@@ -206,6 +206,7 @@ function Save-Settings {
             SkipSingleUninstallConfirm  = $script:skipSingleUninstallConfirm
             DefaultAppsSubTab           = $script:defaultAppsSubTab
             DefaultTab                  = $script:defaultTab
+            HomeTabSeen                 = $true
             CollapsedTweakGroups        = @($script:collapsedTweakGroups)
             EnableLogging               = $script:enableLogging
             SpeedTestServer    = $script:speedTestServer
@@ -242,6 +243,7 @@ function Save-Settings {
         }
     } catch {
         Write-ScyLog "Saving settings failed: $($_.Exception.Message)" "ERROR"
+        if ($script:footerStatus) { $script:footerStatus.Text = "Settings could not be saved: $($_.Exception.Message)" }
     }
 }
 
@@ -266,7 +268,7 @@ $script:skipSplash                  = $false
 $script:enableNotifications         = $true
 $script:skipSingleUninstallConfirm  = $false
 $script:defaultAppsSubTab           = "Store"
-$script:defaultTab                  = "Apps"
+$script:defaultTab                  = "Home"
 $script:collapsedTweakGroups        = [System.Collections.Generic.List[string]]::new()
 # $script:enableLogging is initialized early in Scy.ps1; restored from saved settings below.
 $script:rememberCleanTargets   = $false
@@ -304,7 +306,8 @@ function Import-ScySettingsObject {
     if ($null -ne $saved.SkipSingleUninstallConfirm)  { $script:skipSingleUninstallConfirm  = [bool]$saved.SkipSingleUninstallConfirm }
     if ($null -ne $saved.EnableLogging)               { $script:enableLogging              = [bool]$saved.EnableLogging }
     if ($saved.DefaultAppsSubTab)                     { $script:defaultAppsSubTab           = [string]$saved.DefaultAppsSubTab }
-    if ($saved.DefaultTab)                            { $script:defaultTab                  = [string]$saved.DefaultTab }
+    # Settings saved before Home existed always hold DefaultTab="Apps" (the old default); move those to Home once.
+    if ($saved.DefaultTab -and -not ($saved.DefaultTab -eq "Apps" -and -not $saved.HomeTabSeen)) { $script:defaultTab = [string]$saved.DefaultTab }
     if ($null -ne $saved.CollapsedTweakGroups) {
         $script:collapsedTweakGroups.Clear()
         foreach ($g in $saved.CollapsedTweakGroups) { $script:collapsedTweakGroups.Add([string]$g) | Out-Null }
@@ -394,18 +397,43 @@ function Import-ScySettingsObject {
     if ($saved.NotesActive) { $script:notesActive = [string]$saved.NotesActive }
 }
 
-# Fall back to the .bak Save-Settings keeps if the main file is unreadable.
-foreach ($__settingsCandidate in @($script:settingsFile, ($script:settingsFile + ".bak"))) {
-    if (-not (Test-Path $__settingsCandidate)) { continue }
-    try {
-        Import-ScySettingsObject (Get-Content $__settingsCandidate -Raw -Encoding UTF8 | ConvertFrom-Json)
-        if ($__settingsCandidate -ne $script:settingsFile) {
-            Write-ScyLog "settings.json was unreadable; restored from settings.json.bak" "WARN"
+# Load settings, falling back to the .bak Save-Settings keeps. If neither can be
+# read, the bad file is set aside as settings.corrupt-<stamp>.json before the
+# defaults get saved over it. Returns a message for the user then, else $null.
+function Import-ScySettingsFile {
+    param([string]$Path)
+    $failed = $null
+    foreach ($candidate in @($Path, ($Path + ".bak"))) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        try {
+            $obj = Get-Content -LiteralPath $candidate -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -eq $obj) { throw "the file is empty" }   # a blank file parses to $null without an error
+            Import-ScySettingsObject $obj
+            if ($candidate -ne $Path) { Write-ScyLog "settings.json was unreadable; restored from settings.json.bak" "WARN" }
+            return $null
+        } catch {
+            Write-ScyLog "$(Split-Path $candidate -Leaf) could not be read: $($_.Exception.Message)" "ERROR"
+            if (-not $failed) { $failed = $candidate }
         }
-        break
-    } catch {
-        Write-ScyLog "$(Split-Path $__settingsCandidate -Leaf) could not be read: $($_.Exception.Message)" "ERROR"
     }
+    if (-not $failed) { return $null }
+    $corrupt = Join-Path (Split-Path $Path -Parent) ("settings.corrupt-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".json")
+    try {
+        Move-Item -LiteralPath $failed -Destination $corrupt -Force -ErrorAction Stop
+        Write-ScyLog "Unreadable settings moved to $corrupt" "WARN"
+        return "Scy's settings file couldn't be read, so Scy started with default settings.`n`nThe damaged file was kept as:`n$corrupt"
+    } catch {
+        Write-ScyLog "Could not set aside unreadable settings: $($_.Exception.Message)" "ERROR"
+        return "Scy's settings file couldn't be read, so Scy started with default settings.`n`nThe damaged file ($failed) could not be moved aside and will be replaced the next time settings are saved."
+    }
+}
+
+$script:settingsLoadProblem = Import-ScySettingsFile $script:settingsFile
+if ($script:settingsLoadProblem) {
+    # Deferred until the window is up, like the module-load errors in Scy.ps1.
+    $window.Dispatcher.BeginInvoke([action]{
+        Show-ThemedDialog $script:settingsLoadProblem "Settings reset" "OK" "Warning" | Out-Null
+    }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle) | Out-Null
 }
 
 # ── Top nav strip layout ──────────────────────────────────────────
@@ -448,7 +476,8 @@ function Apply-TabVisibility {
         # Settings has no strip header - it opens from the title-bar cog - so it
         # stays collapsed in the strip yet remains programmatically selectable.
         if ($header -eq "Settings") { $item.Visibility = "Collapsed"; continue }
-        $hidden = ($script:hiddenTabs -contains $header)
+        # Home can't be hidden, so there is always a landing tab.
+        $hidden = ($header -ne "Home" -and $script:hiddenTabs -contains $header)
         $item.Visibility = if ($hidden) { "Collapsed" } else { "Visible" }
         if (-not $hidden -and $null -eq $firstVisible) { $firstVisible = $item }
     }
@@ -464,7 +493,7 @@ function Apply-TabContextMenus {
     if (-not $tc) { return }
     foreach ($item in $tc.Items) {
         $header = [string]$item.Header
-        if ($header -eq "Settings") { continue }
+        if ($header -in "Settings", "Home") { continue }
         if ($item.ContextMenu) { continue }
 
         $menu = New-Object System.Windows.Controls.ContextMenu
@@ -496,7 +525,7 @@ function Build-TabVisibilityList {
 
     foreach ($item in $tc.Items) {
         $header = [string]$item.Header
-        if ($header -eq "Settings") { continue }
+        if ($header -in "Settings", "Home") { continue }
 
         # Settings row: flush, no divider (spacing separates rows), toggle switch
         $row = New-Object System.Windows.Controls.Border
@@ -578,7 +607,6 @@ function Build-TabVisibilityList {
 Apply-TabVisibility
 Apply-TabContextMenus
 Apply-NavLayout
-$window.Dispatcher.BeginInvoke([action]{ Update-QuickInstalls }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle) | Out-Null
 
 # Apply the saved/default theme on startup
 Apply-Theme
@@ -750,7 +778,7 @@ function Sync-DefaultTabBox {
 Sync-DefaultTabBox
 $defaultTabBox.Add_SelectionChanged({
     param($s, $e)
-    $sel = if ($s.SelectedItem) { [string]$s.SelectedItem.Content } else { "Apps" }
+    $sel = if ($s.SelectedItem) { [string]$s.SelectedItem.Content } else { "Home" }
     $script:defaultTab = $sel
     Save-Settings
 })
@@ -848,8 +876,9 @@ function Set-SelfUpdateStatus([string]$Text, [string]$BrushKey) {
 # Published GitHub Releases (a vX.Y.Z tag, built by .github/workflows/release.yml):
 # a zip plus its SHA256, verified before anything on disk is replaced.
 # "Include pre-releases" also offers releases marked as pre-release. Until the
-# first release is published, Scy keeps the old behaviour and updates from the
-# head of the main (or, with pre-releases on, dev) branch.
+# first release is published, the normal channel offers nothing ("No verified
+# release available"); only with pre-releases on can the unverified head of the
+# dev branch be installed, after an explicit warning.
 $script:scyRepo          = "0x89-y/Scy"
 $script:selfUpdateTarget = $null    # what the last check found (see Start-SelfUpdateCheck)
 $script:updateBackupDir  = Join-Path $script:dataDir "update-backup"
@@ -892,11 +921,12 @@ function Start-SelfUpdateCheck {
             $releases = @($resp | ForEach-Object { $_ })   # Windows PowerShell returns JSON arrays unenumerated
 
             if ($releases.Count -eq 0) {
-                # Nothing published yet: the head of a branch, as before releases existed
-                $branch = if ($includePre) { "dev" } else { "main" }
-                $vj = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/$repo/$branch/version.json" -Headers @{ "User-Agent" = "Scy-Updater" } -TimeoutSec $timeout
-                return @{ Kind = "branch"; Version = [string]$vj.version; Branch = $branch
-                          ZipUrl = "https://github.com/$repo/archive/refs/heads/$branch.zip" }
+                # Nothing published yet. A branch zip has no checksum, so only the
+                # dev-branch opt-in may fall back to it; the normal channel refuses.
+                if (-not $includePre) { return @{ Kind = "none" } }
+                $vj = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/$repo/dev/version.json" -Headers @{ "User-Agent" = "Scy-Updater" } -TimeoutSec $timeout
+                return @{ Kind = "branch"; Version = [string]$vj.version; Branch = "dev"
+                          ZipUrl = "https://github.com/$repo/archive/refs/heads/dev.zip" }
             }
 
             # The API lists newest first
@@ -916,6 +946,10 @@ function Start-SelfUpdateCheck {
             $btnCheckSelfUpdate.IsEnabled = $true
             if ($err) {
                 if (-not $ctx.Quiet) { Set-SelfUpdateStatus "Could not check for updates" "DangerBrush" }
+                return
+            }
+            if ($found -and $found.Kind -eq "none") {
+                if (-not $ctx.Quiet) { Set-SelfUpdateStatus "No verified release available" "WarningBrush" }
                 return
             }
             if (-not $found -or -not (Test-ScyVersionNewer $found.Version ([string]$script:localVersion.version))) {
@@ -943,7 +977,13 @@ if ($script:autoCheckSelfUpdate) {
 $btnInstallSelfUpdate.Add_Click({
     $target = $script:selfUpdateTarget
     if (-not $target) { return }
-    $confirm = Show-ThemedDialog "Download and install Scy v$($target.Version)?`nYour settings and notes are kept, and the current version is backed up so you can go back." "Update Scy" "YesNo" "Question"
+    if ($target.Kind -eq "branch") {
+        # Branch zips carry no checksum: only ever with the dev-branch opt-in, and only after a warning.
+        if (-not $script:useDevBranch) { Set-SelfUpdateStatus "No verified release available" "WarningBrush"; return }
+        $confirm = Show-ThemedDialog "Install the latest development build (v$($target.Version)) from the dev branch?`n`nThis build is UNVERIFIED: it is not a published release and has no checksum, so Scy can't confirm the download is intact or genuine.`n`nYour settings and notes are kept, and the current version is backed up so you can go back." "Unverified build" "YesNo" "Warning"
+    } else {
+        $confirm = Show-ThemedDialog "Download and install Scy v$($target.Version)?`nYour settings and notes are kept, and the current version is backed up so you can go back." "Update Scy" "YesNo" "Question"
+    }
     if ($confirm -ne "Yes") { return }
 
     Write-ScyLog "Self-update started (v$($script:localVersion.version) -> v$($target.Version), $($target.Kind))"
@@ -1019,8 +1059,9 @@ $btnInstallSelfUpdate.Add_Click({
                     $cur = Join-Path $targetDir $rel
                     if (Test-Path -LiteralPath $cur -PathType Leaf) {
                         $dst = Join-Path $backupDir ("files\" + $rel)
-                        New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
-                        Copy-Item -LiteralPath $cur -Destination $dst -Force
+                        # -ErrorAction Stop: an incomplete backup must abort before anything is overwritten
+                        New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force -ErrorAction Stop | Out-Null
+                        Copy-Item -LiteralPath $cur -Destination $dst -Force -ErrorAction Stop
                     } elseif ($newFiles -contains $rel) {
                         $added += $rel
                     }
@@ -1030,10 +1071,31 @@ $btnInstallSelfUpdate.Add_Click({
                     (ConvertTo-Json @{ FromVersion = $fromVersion; ToVersion = $t.Version; Added = $added; Date = (Get-Date).ToString("s") }),
                     (New-Object System.Text.UTF8Encoding($false)))
 
-                foreach ($rel in $newFiles) {
-                    $dst = Join-Path $targetDir $rel
-                    New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force | Out-Null
-                    Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $dst -Force
+                try {
+                    foreach ($rel in $newFiles) {
+                        $dst = Join-Path $targetDir $rel
+                        New-Item -ItemType Directory -Path (Split-Path $dst -Parent) -Force -ErrorAction Stop | Out-Null
+                        Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $dst -Force -ErrorAction Stop
+                    }
+                } catch {
+                    # Never leave a mix of versions: put back every backed-up file and drop the new ones.
+                    $copyErr = $_.Exception.Message
+                    & $emit "Update failed - restoring the previous version..."
+                    $restoreFailed = 0
+                    $files = Join-Path $backupDir "files"
+                    if (Test-Path -LiteralPath $files) {
+                        foreach ($f in @(Get-ChildItem -LiteralPath $files -Recurse -File)) {
+                            try { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $targetDir $f.FullName.Substring($files.Length + 1)) -Force -ErrorAction Stop }
+                            catch { $restoreFailed++ }
+                        }
+                    }
+                    foreach ($rel in $added) { Remove-Item -LiteralPath (Join-Path $targetDir $rel) -Force -ErrorAction SilentlyContinue }
+                    if ($restoreFailed -gt 0) {
+                        # Keep the backup so "Restore previous version" can finish the job.
+                        throw "Copying the new files failed ($copyErr) and $restoreFailed file(s) could not be put back. Use 'Restore previous version' below, then restart Scy."
+                    }
+                    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+                    throw "Copying the new files failed ($copyErr). The previous version was restored; nothing changed."
                 }
                 foreach ($rel in $removed) { Remove-Item -LiteralPath (Join-Path $targetDir $rel) -Force -ErrorAction SilentlyContinue }
                 return @{ Removed = $removed.Count }
@@ -1052,6 +1114,9 @@ $btnInstallSelfUpdate.Add_Click({
             if ($err) {
                 Set-SelfUpdateStatus "Update failed: $($err.Exception.Message)" "DangerBrush"
                 Write-ScyLog "Self-update FAILED: $($err.Exception.Message)" "ERROR"
+                Update-ScyVersionLabel
+                Update-SelfUpdateRollbackRow
+                Show-ThemedDialog "The update didn't install.`n`n$($err.Exception.Message)" "Update failed" "OK" "Error" | Out-Null
                 return
             }
             Update-ScyVersionLabel

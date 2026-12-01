@@ -33,6 +33,7 @@ function Build-GlobalSearchIndex {
     $items = [System.Collections.Generic.List[hashtable]]::new()
 
     # -- Tab-level navigation items --
+    $items.Add(@{ Name = "Home";      Description = "Start page: system at a glance, pinned tools, recent activity"; Category = "Tabs"; Tab = "Home"; SubNavIndex = $null })
     $items.Add(@{ Name = "Apps";      Description = "Browse, install, update & uninstall apps";       Category = "Tabs"; Tab = "Apps"; SubNavIndex = $null })
     $items.Add(@{ Name = "Store";     Description = "Browse and install apps";                        Category = "Apps"; Tab = "Apps"; SubNavIndex = 0 })
     $items.Add(@{ Name = "Installed"; Description = "List and uninstall installed apps";              Category = "Apps"; Tab = "Apps"; SubNavIndex = 1 })

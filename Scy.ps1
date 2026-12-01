@@ -4,6 +4,29 @@
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 
+# ── Single instance ──────────────────────────────────────────────
+# Two windows would each save their whole settings state on close and silently
+# overwrite each other. Waits a few seconds so a relaunch (e.g. right after an
+# update) isn't refused while the old window is still closing. Released after
+# the main window closes (bottom of this file).
+$script:instanceMutex = $null
+try {
+    $script:instanceMutex = New-Object System.Threading.Mutex($false, "Local\Scy-SingleInstance")
+    $__owned = $false
+    try { $__owned = $script:instanceMutex.WaitOne([TimeSpan]::FromSeconds(5)) }
+    catch [System.Threading.AbandonedMutexException] { $__owned = $true }   # previous instance crashed
+    if (-not $__owned) { $script:instanceMutex.Dispose(); $script:instanceMutex = $null }
+} catch {
+    # An elevated instance's mutex can't be opened from a non-elevated one: it's running.
+    # Any other failure: run without the guard rather than not at all.
+    $__owned = -not (($_.Exception -is [System.UnauthorizedAccessException]) -or ($_.Exception.InnerException -is [System.UnauthorizedAccessException]))
+    $script:instanceMutex = $null
+}
+if (-not $__owned) {
+    [System.Windows.MessageBox]::Show("Scy is already running.", "Scy", "OK", "Information") | Out-Null
+    exit
+}
+
 # ── Splash Screen ─────────────────────────────────────────────
 $splashVersion = "Scy"
 $splashVersionPath = Join-Path $PSScriptRoot "version.json"
@@ -256,14 +279,15 @@ function Show-AdminRequiredError {
 #   SubNav - function that opens a section of the tab by index
 #   Init   - functions run the first time the tab is shown (Invoke-ScyTabInit)
 $script:scyTabs = [ordered]@{
-    "Apps"             = @{ SubNav = "Set-PkgSubNav";       Init = @() }
+    "Home"             = @{ SubNav = $null;                 Init = @("Initialize-HomeView") }
+    "Apps"          = @{ SubNav = "Set-PkgSubNav";       Init = @("Initialize-StoreView") }
     "Tweaks"           = @{ SubNav = $null;                 Init = @("Rebuild-TweaksPanel") }
     "System"           = @{ SubNav = "Set-SystemSubNav";    Init = @() }
     "Bookmarks"        = @{ SubNav = "Set-BookmarksSubNav"; Init = @() }
     "Network"          = @{ SubNav = "Set-NetSubNav";       Init = @("Initialize-DnsDohStatus", "Load-HostsEntries", "Populate-SSHKeys") }
     "Active Directory" = @{ SubNav = "Set-AdSubNav";        Init = @("Test-AdEnvironment") }
     "Tools"            = @{ SubNav = "Set-ToolsSubNav";     Init = @() }
-    "Settings"         = @{ SubNav = "Set-SettingsSubNav";  Init = @("Build-TabVisibilityList", "Render-LocalExtensions", "Render-GroupSettings", "Render-Changelog") }
+    "Settings"         = @{ SubNav = "Set-SettingsSubNav";  Init = @("Build-TabVisibilityList", "Update-QuickInstalls", "Render-LocalExtensions", "Render-GroupSettings", "Render-Changelog") }
 }
 
 function Get-ScyTabItem {
@@ -701,13 +725,15 @@ $script:splashStatus = "Loading packages"
 Pump-Splash
 
 # Order is load-bearing (Helpers + Installs define shared helpers/data used by
-# other tabs; GlobalSearch must be last). foreach runs in the current (script)
+# other tabs; Home right after the Helpers so Add-ScyHomeRecent/Set-ScyHomeFact
+# exist before any tab can call them; GlobalSearch must be last). foreach runs in the current (script)
 # scope, so dot-sourcing inside it still defines functions at script scope.
 # Heavy per-tab initial work is deferred to first visit (Invoke-ScyTabInit).
 $__tabFiles = @(
     "Helpers\Helpers-Cards.ps1"
     "Helpers\Helpers-Rail.ps1"
     "Helpers\Helpers-Status.ps1"
+    "Tabs\Tab-Home.ps1"
     "Tabs\Tab-Updates.ps1"
     "Tabs\Tab-Installs.ps1"
     "Tabs\Tab-Tweaks.ps1"
@@ -822,8 +848,8 @@ $psVersion.Text = "$($PSVersionTable.PSVersion)"
 # ── Deferred per-tab initialization (lazy "first visit" work) ─────────
 # Heavy startup work (folder scans, key enumeration, domain/DoH probes) is
 # moved off the dot-source critical path and run the first time its owning
-# top-level tab is shown (the Init list in $script:scyTabs). Apps and System
-# load nothing on entry - their data is fetched on demand.
+# top-level tab is shown (the Init list in $script:scyTabs). Apps builds its
+# card grid on entry; System loads nothing until asked.
 $script:scyTabInitDone = @{}
 function Invoke-ScyTabInit {
     param([string]$Name)
@@ -850,7 +876,8 @@ $script:mainTabControl.Add_SelectionChanged({
 })
 
 # ── Apply default top-level tab on launch ────────────────────────────
-if ($script:defaultTab) { Select-ScyTab $script:defaultTab }
+# A hidden default tab is skipped (Apply-TabVisibility already picked the first visible one).
+if ($script:defaultTab -and -not ($script:hiddenTabs -contains $script:defaultTab)) { Select-ScyTab $script:defaultTab }
 
 # Initialize whatever tab we're actually landing on (the default, or the first).
 if ($script:mainTabControl.SelectedItem) {
@@ -866,3 +893,8 @@ if ($script:tabLoadErrors -and $script:tabLoadErrors.Count -gt 0) {
 }
 
 $window.ShowDialog() | Out-Null
+
+if ($script:instanceMutex) {
+    try { $script:instanceMutex.ReleaseMutex() } catch {}
+    $script:instanceMutex.Dispose()
+}

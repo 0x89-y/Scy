@@ -1,7 +1,19 @@
+# SettingsPageVisibility with "aicomponents" added to its hide: list (other hidden
+# pages are kept). A showonly: list already hides every page it doesn't name.
+function Add-AiSettingsPageToken {
+    param([string]$Current)
+    if (-not $Current) { return "hide:aicomponents" }
+    if ($Current -notmatch '^hide:') { return $Current }
+    $pages = @($Current.Substring(5) -split ';' | Where-Object { $_ })
+    if ($pages -contains 'aicomponents') { return $Current }
+    return "hide:" + ((@($pages) + 'aicomponents') -join ';')
+}
+
 # Registry policy: hide AI components page + disable Notepad AI features
 $explorer = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 if (-not (Test-Path $explorer)) { New-Item -Path $explorer -Force | Out-Null }
-Set-ItemProperty -Path $explorer -Name "SettingsPageVisibility" -Value "hide:aicomponents" -Type String
+$current = (Get-ItemProperty -Path $explorer -Name "SettingsPageVisibility" -ErrorAction SilentlyContinue).SettingsPageVisibility
+Set-ItemProperty -Path $explorer -Name "SettingsPageVisibility" -Value (Add-AiSettingsPageToken $current) -Type String
 
 $notepad = "HKLM:\SOFTWARE\Policies\WindowsNotepad"
 if (-not (Test-Path $notepad)) { New-Item -Path $notepad -Force | Out-Null }
