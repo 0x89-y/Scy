@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.14.0",
+    "date": "2026-12-02",
+    "changes": [
+      "New Home start page: a quick look at your system, things that need attention, pinned tools and recent activity. Apps no longer loads at startup (pick another start page in Settings)",
+      "New design across every tab: clearer page titles, labelled fields, results in cards and tables with status badges, and one main button per page",
+      "Ping & trace: continuous ping, TCP port check, IPv4/IPv6 choice, a latency graph, a results table and CSV export",
+      "Network pages grouped in the side rail; DNS presets can be picked and applied directly",
+      "Only one Scy window opens at a time",
+      "Apps: the Store opens faster, installs target the exact app, and Update all reports each app's result",
+      "DNS over HTTPS is now really turned on or off, and leftover IPv6 DNS servers are cleared",
+      "Tweaks restart Explorer only once, and tell you when a sign-out or restart is needed",
+      "Cleanup: safer Windows.old removal, the Recycle Bin check works in every Windows language, and the update cache cleans properly",
+      "Fixes: hidden shortcuts and registry bookmarks can be unhidden, battery report on AC power, SFC/DISM Stop really cancels, file hashing works with special characters in paths, SSH keys with a passphrase connect"
+    ]
+  },
+  {
     "version": "0.13.0",
     "date": "2026-10-17",
     "changes": [
